@@ -8,9 +8,12 @@ StartLimitBurst=5
 Type=simple
 User=pi
 Group=pi
-WorkingDirectory=/opt/rpi_rig_monitor
+WorkingDirectory=/home/pi/rpi_rig_monitor
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/opt/rpi_rig_monitor/.venv/bin/python -m monitor.supervisor --state-dir /var/lib/rpi-rig-monitor --socket-path /run/rpi-rig-monitor/supervisor.sock --telemetry-port 5055
+# The protocols people can choose, and where the rpi-vstim command is found.
+Environment=RIG_MONITOR_PROTOCOL_REGISTRY=/etc/rpi-rig-monitor/protocols.json
+Environment=PATH=/home/pi/rpi_vstim_suite/.venv/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/pi/rpi_rig_monitor/.venv/bin/python -m monitor.supervisor --state-dir /var/lib/rpi-rig-monitor --socket-path /run/rpi-rig-monitor/supervisor.sock --telemetry-port 5055
 StateDirectory=rpi-rig-monitor
 StateDirectoryMode=0700
 RuntimeDirectory=rpi-rig-monitor
@@ -20,11 +23,15 @@ RestartSec=2
 # Keep detached experiment processes alive when this service is restarted.
 KillMode=process
 TimeoutStopSec=5
-UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=full
-ProtectHome=read-only
-PrivateTmp=yes
+# Experiments inherit these settings, so they must see the same files as a session started
+# by hand: the reward-valve lock and some output folders are in /tmp, and the picture cache
+# and mouse files are in the home folder. Do not turn on PrivateTmp or ProtectHome.
+PrivateTmp=no
+ProtectHome=no
+# Session files stay readable for the lab; the folders above keep the monitor's own files private.
+UMask=0022
 
 [Install]
 WantedBy=multi-user.target

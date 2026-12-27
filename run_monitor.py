@@ -5,6 +5,8 @@ import logging
 import sys
 import threading
 
+from waitress import serve
+
 from monitor.config import parse_args
 from monitor.receiver import UDPReceiver
 from monitor.state import MonitorState
@@ -42,7 +44,7 @@ def main() -> int:
                      supervisor=supervisor,
                      control_token=args.control_token)
     try:
-        app.run(host=args.web_host, port=args.web_port, debug=False, use_reloader=False)
+        serve(app, host=args.web_host, port=args.web_port, threads=8, ident=None)
     finally:
         receiver.stop()
     return 0

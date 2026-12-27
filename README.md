@@ -16,7 +16,7 @@ Natural Images through this monitor. Go/NoGo is not registered. See
 
 ## Requirements and installation
 
-Python 3.7+ and the pinned Flask stack:
+Python 3.10+ and the pinned packages:
 
 ```bash
 python3 -m venv .venv
@@ -42,10 +42,12 @@ export RIG_MONITOR_CONTROL_TOKEN="$(python3 -c 'import secrets; print(secrets.to
 python3 run_monitor.py
 ```
 
-Open [http://localhost:8080](http://localhost:8080). Enter the configured token
-in the control panel to enable the actions advertised for the current session.
-The token is held only in the browser page memory. Without it, dashboard and
-telemetry remain available but control is disabled.
+Open [http://localhost:8080](http://localhost:8080). Anyone can watch. To control
+the rig, sign in with your name and the configured token, which the page calls
+the rig password. You stay signed in on that browser for 12 hours, also across
+page reloads and monitor restarts, or until you sign out. The page shows who
+started a session, and the web log records who sent each command. Without a
+configured token, the dashboard works but control is disabled.
 
 By default Flask listens on `0.0.0.0:8080`, and telemetry listens on UDP
 `0.0.0.0:5055`. Override these with `--udp-host`, `--udp-port`, `--web-host`,
@@ -55,6 +57,11 @@ environment variables. The supervisor stores state and task logs under
 Use `--supervisor-state-dir` and `--supervisor-socket` to set deployment paths.
 The supervisor stores atomic state in that directory and owner-only logs in its
 `logs` subdirectory.
+
+Prepare answers within about a second. If the experiment needs longer, the page
+shows `PREPARING` until it is ready, and Abort cancels the launch. A launch that
+is not ready after 5 minutes is stopped; change this with
+`--prepare-timeout-sec` or `RIG_MONITOR_PREPARE_TIMEOUT_SEC`.
 
 The supervisor launches each experiment in its own process session and captures
 separate stdout/stderr logs. It persists a schema version, session metadata,
@@ -100,8 +107,8 @@ Named profiles live under `<supervisor-state-dir>/profiles/<protocol>/<preset>/`
 as versioned, owner-only JSON files. The supervisor validates and atomically
 writes them, so they survive Flask and supervisor restarts and a Pi reboot when
 the state directory is on persistent storage. The browser remembers only the
-selected profile ID; profile values stay on the server. Profile writes require
-the same bearer token as experiment controls. A session launch snapshots its
+selected profile ID; profile values stay on the server. Changing a profile
+requires being signed in, like the experiment controls. A session launch snapshots its
 parameter values, profile ID/version, and overrides into supervisor state and a
 private session-metadata sidecar. VStim copies the validated launch metadata to
 session `provenance.json` and `session_manifest.json`; changes to a saved
@@ -126,49 +133,72 @@ See [`docs/behavioral_settings_and_manual_bait.md`](docs/behavioral_settings_and
 for the parameter contract, profile operations, deployment guidance, and
 rollback steps.
 
-### systemd deployment
+### Install on the rig's Pi
 
-An example unit is in
-[`deploy/rpi-rig-supervisor.service`](deploy/rpi-rig-supervisor.service). On a
-Pi, install the repo at `/opt/rpi_rig_monitor`, adjust `User` and `Group` to the
-local rig operator account, then install and enable the unit:
+Two services start at boot: the supervisor, which runs experiments, and the web
+page. They expect this repo in `/home/pi/rpi_rig_monitor` and VStim in
+`/home/pi/rpi_vstim_suite`, each with its own `.venv`, and the user `pi`. For
+another layout, edit the paths in both unit files first.
 
 ```bash
-sudo install -m 0644 deploy/rpi-rig-supervisor.service /etc/systemd/system/rpi-rig-supervisor.service
+cd /home/pi/rpi_rig_monitor
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+sudo install -d -m 0755 /etc/rpi-rig-monitor
+sudo cp -n deploy/natural_images_registry.example.json /etc/rpi-rig-monitor/protocols.json
+sudo install -m 0600 deploy/web.env.example /etc/rpi-rig-monitor/web.env
+sudo nano /etc/rpi-rig-monitor/web.env    # choose the rig password
+sudo install -m 0644 deploy/rpi-rig-supervisor.service deploy/rpi-rig-web.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now rpi-rig-supervisor.service
+sudo systemctl enable --now rpi-rig-supervisor.service rpi-rig-web.service
 ```
 
-The unit keeps session state/logs in `/var/lib/rpi-rig-monitor` and its
-supervisor socket in `/run/rpi-rig-monitor`. Configure Flask with matching
-paths, for example:
+`cp -n` keeps a protocol list that is already there. On a rig where these files
+exist, compare them before replacing anything, and only restart the services
+while no session is being prepared. If something does not start, look at
+`journalctl -u rpi-rig-supervisor -u rpi-rig-web -e`.
 
-```bash
-RIG_MONITOR_SUPERVISOR_STATE_DIR=/var/lib/rpi-rig-monitor \
-RIG_MONITOR_SUPERVISOR_SOCKET=/run/rpi-rig-monitor/supervisor.sock \
-python3 run_monitor.py
+Session state and logs are kept in `/var/lib/rpi-rig-monitor`, and the supervisor
+socket is in `/run/rpi-rig-monitor`. Both services must run as the same user,
+because only that user can open the socket. Experiments inherit the supervisor
+service's settings, so it deliberately shares `/tmp` and the home folder with
+sessions started by hand; VStim's reward-valve lock depends on that.
+
+`KillMode=process` is also deliberate: restarting either service does not stop a
+running experiment. Use Stop or Abort on the page for that. If the supervisor
+cannot be reached, the page says so and keeps controls disabled. A Pi reboot
+does end a running experiment.
+
+### Open it like an app on the 2P PC
+
+Nothing needs to be installed on the PC. In Edge or Chrome, open
+`http://<pi-address>:8080`, then choose **Install this site as an app** (Edge) or
+**Install page as app** (Chrome) in the browser menu. It then opens in its own
+window from the desktop or Start menu. A Windows shortcut with this target does
+the same:
+
+```text
+msedge.exe --app=http://<pi-address>:8080
 ```
 
-`KillMode=process` is deliberate: `systemctl restart rpi-rig-supervisor` stops
-the supervisor process without killing its detached experiment. Use the
-operator control API to stop or abort a task. Run the web service independently
-as the same local operator account so it can access the mode-0600 socket. If the
-supervisor cannot be reached, Flask reports it unavailable and keeps controls
-disabled. A host reboot does not preserve a running experiment process.
+Closing the window or restarting the PC does not affect a running session. Give
+the Pi a fixed address so that the shortcut keeps working.
 
 ### Prototype security boundary
 
 This is for a trusted lab LAN and local operator, not public internet exposure.
-Keep the bearer token on the server and enter it in the page's control field;
-the browser sends it only in the `Authorization` header, never a URL. The
-backend does not log the token. Control requires a request ID and accepts only
-registered protocol IDs and fixed actions. Telemetry UDP remains observational
+The page sends the rig password once, when signing in, and keeps a signed cookie
+that page scripts and other sites cannot use. Scripts can send the password as a
+bearer token instead. It is never put in a URL or logged, but the connection is
+not encrypted, so use a password that protects nothing else. Names are typed, not
+verified. Control requires a request ID and accepts only registered protocol IDs
+and fixed actions. Telemetry UDP remains observational
 and is never a command path.
 
 ## Hardware-free operator exercise
 
-Start the monitor with the token configured, open the dashboard, and enter the
-same token. Select **Fake task (hardware-free)** and its **Standard** preset,
+Start the monitor with the token configured, open the dashboard, and sign in with
+your name and that token. Select **Fake task (hardware-free)** and its **Standard** preset,
 enter an optional subject ID such as `example_mouse`, prepare, then verify the
 session reaches `READY`. Try Bait left while READY, start the task, then test
 Stop and Abort in separate sessions. The fake task writes operator bait as
@@ -179,8 +209,9 @@ The task continues; Flask reconnects to the existing supervisor. Restarting the
 supervisor also leaves the task running: the new supervisor verifies its saved
 Linux process identity and reconnects to its control socket. UDP telemetry may
 be disabled or stale without changing task state. A second launch is rejected
-until the known task is terminal. An active telemetry session not registered
-with the supervisor also blocks new launches.
+until the known task is terminal. A session started outside the monitor also
+blocks new launches while its telemetry arrives. Once it has been silent for a
+minute, Prepare asks you to confirm that it has really stopped.
 
 ### Natural Images software-only integration
 
@@ -227,8 +258,11 @@ python3 tools/send_spout_demo_telemetry.py
 ```
 
 The current dashboard retains its legacy reward-conditioning and spout-training
-detail panels. Cumulative counters come from telemetry and are never rebuilt by
-counting UDP packets. “Likely consumed” is a contact-based estimate, not a
+detail panels. Cumulative counters come from telemetry. VStim's spout training and
+reward conditioning report single drops and trials without totals, so
+`monitor/suite_telemetry.py` adds those up, and shows a dash as soon as one is
+missing. Started in a terminal, these sessions report only every 8–12 seconds, so
+they count as `STALE` after 30 seconds, and their bait water is not known. “Likely consumed” is a contact-based estimate, not a
 direct intake measurement. Stimulus previews use a local natural-image library
 at `/home/pi/stimulus_assets/stringer_natimg2800_center_crop_png` by default;
 set `--image-dir` or `RIG_MONITOR_IMAGE_DIR` to use another directory.

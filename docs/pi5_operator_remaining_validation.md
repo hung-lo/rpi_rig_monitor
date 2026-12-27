@@ -200,8 +200,8 @@ started it: stop that `python3 run_monitor.py` process, then rerun the same
 command from `/home/pi/rpi_rig_monitor` with the same environment. Reuse the
 existing `RIG_MONITOR_CONTROL_TOKEN`; do not generate a replacement. If the
 dashboard was started from a new shell, load that existing secret from its
-local source before launching rather than putting it in shell history. Reenter
-the same token in the browser after a page reload.
+local source before launching rather than putting it in shell history. Browsers
+stay signed in as long as the token is unchanged.
 
 In the dashboard, select **Pi5 hardware smoke + licks**, enter the subject ID,
 PREPARE and verify READY, then START. Runtime session ID, control socket,

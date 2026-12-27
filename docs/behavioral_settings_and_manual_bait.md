@@ -32,8 +32,8 @@ parameter values, and timestamps. The supervisor stores profiles in:
 
 In the example systemd deployment this is under
 `/var/lib/rpi-rig-monitor/profiles/`. Files use mode 0600, directories use
-mode 0700, and replacement is atomic. Profile mutations use the monitor's
-bearer-token authorization. An optimistic version number prevents overwriting
+mode 0700, and replacement is atomic. Changing profiles requires being signed
+in. An optimistic version number prevents overwriting
 another operator's update. A corrupted or deprecated profile is marked
 invalid; the monitor does not silently replace its values with defaults.
 Supported values can be corrected explicitly, saved as a new profile, or the

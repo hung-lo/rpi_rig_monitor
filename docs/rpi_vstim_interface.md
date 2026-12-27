@@ -90,7 +90,9 @@ the monitor uses only the strict form.
 
 Other commands are `status`, `start`, `stop`, `abort`, and semantic actions such
 as `deliver_bait`. A `prepare` request is handled by the supervisor launch
-registry; the engine starts, performs preflight, then reports `READY`. `stop`
+registry; the engine starts, performs preflight, then reports `READY`. Open the
+control socket before the slow part of preparation, as VStim does, so that the
+monitor can show progress and cancel. The supervisor waits 5 minutes by default. `stop`
 asks the engine to finish cleanly; `abort` asks it to end immediately and report
 `ABORTED`. Mutating request IDs are idempotent: VStim caches the last 128
 acknowledgements, returns the original acknowledgement for the same ID/body,
@@ -171,8 +173,8 @@ The browser is disposable, Flask is disposable, the supervisor is restartable,
 and the experiment process is independent of all three. Flask only connects to
 the configured supervisor socket; it never silently starts a supervisor. The
 systemd unit in `deploy/rpi-rig-supervisor.service` starts the supervisor at
-boot, while the Flask web service is deployed separately with the same local
-operator account and socket configuration.
+boot, and `deploy/rpi-rig-web.service` starts the Flask web service with the same
+local operator account and socket configuration.
 
 The supervisor atomically persists a versioned record containing session ID,
 protocol, last known state, exact argv, config path, PID, Linux `/proc` process
@@ -207,8 +209,9 @@ exits without a final lifecycle report, the supervisor records `ERROR` and the
 exit status when available.
 
 The local bearer token is intended for a trusted lab LAN and operator, not
-public internet exposure. It is sent only in the HTTP Authorization header,
-not in a URL or telemetry packet. The browser requires a request ID on each
+public internet exposure. The page exchanges it for a signed cookie at sign-in,
+and scripts send it in the HTTP Authorization header; it is never in a URL or
+telemetry packet. The browser requires a request ID on each
 control request; the supervisor and engine deduplicate retries. Only explicitly
 registered protocol IDs and fixed command names are accepted; shell command
 strings are not part of the interface.

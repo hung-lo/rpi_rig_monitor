@@ -1,0 +1,25 @@
+[Unit]
+Description=Raspberry Pi rig monitor web page
+After=network.target rpi-rig-supervisor.service
+Wants=rpi-rig-supervisor.service
+
+[Service]
+Type=simple
+User=pi
+Group=pi
+WorkingDirectory=/home/pi/rpi_rig_monitor
+Environment=PYTHONUNBUFFERED=1
+Environment=RIG_MONITOR_SUPERVISOR_STATE_DIR=/var/lib/rpi-rig-monitor
+Environment=RIG_MONITOR_SUPERVISOR_SOCKET=/run/rpi-rig-monitor/supervisor.sock
+# Holds the rig password (RIG_MONITOR_CONTROL_TOKEN) and any other RIG_MONITOR_* setting.
+EnvironmentFile=/etc/rpi-rig-monitor/web.env
+ExecStart=/home/pi/rpi_rig_monitor/.venv/bin/python run_monitor.py
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
