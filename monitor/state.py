@@ -6,6 +6,8 @@ from collections import deque
 from threading import RLock
 from typing import Any, Deque, Dict, Optional
 
+from .suite_telemetry import REWARD_CONDITIONING, STALE_AFTER_SEC, WaterSession
+
 COMMON_SESSION_COUNTER_DEFAULTS = {
     "reward_volume_ul_per_train": None,
     "task_reward_trains_verified_session": 0,
@@ -51,6 +53,7 @@ SESSION_STATE_DEFAULTS = {
     "contingency_phase": None,
     "protocol_version": None,
     "new_reward_protocol_behavior_available": False,
+    "stimulus_is_last_trial": False,
 }
 
 HARDWARE_DEFAULTS = {
@@ -121,6 +124,8 @@ class MonitorState(object):
         self._lock = RLock()
         self._last_received: Optional[float] = None
         self._lick_aggregate_available = False
+        self._water_session = WaterSession()
+        self._reports_per_trial = False
         self._data: Dict[str, Any] = {
             "protocol": None,
             "session_id": None,
@@ -159,6 +164,10 @@ class MonitorState(object):
             return False
 
         with self._lock:
+            # `raw` keeps the sender's own fields for the generic panels.
+            raw, flat = packet, self._water_session.flatten(packet)
+            self._reports_per_trial = flat is not None and not self._water_session.sends_status
+            packet = raw if flat is None else flat
             generic_session = packet.get("session")
             session_id = packet.get("session_id")
             if session_id is None and isinstance(generic_session, dict):
@@ -227,10 +236,10 @@ class MonitorState(object):
                         "protocol_data", "lifecycle", "state", "elapsed_s", "eta_s", "eta_sec",
                         "stimulus_state", "lick_state"}
             self._generic["protocol"].update({
-                key: copy.deepcopy(value) for key, value in packet.items() if key not in envelope
+                key: copy.deepcopy(value) for key, value in raw.items() if key not in envelope
             })
             if message_type in ("event", "trial_complete"):
-                self._recent_events.appendleft(copy.deepcopy(packet))
+                self._recent_events.appendleft(copy.deepcopy(raw))
 
             if any(key in packet for key in ("licking_active", "last_lick_age_sec",
                                              "recent_lick_count_2s", "total_lick_onset_count_session")):
@@ -238,10 +247,11 @@ class MonitorState(object):
 
             for key in ("protocol", "protocol_version", "session_id", "phase", "contingency_phase",
                         "trial", "total_trials", "block", "total_blocks", "image",
-                        "stimulus_role", "eta_sec"):
+                        "stimulus_role", "eta_sec", "stimulus_is_last_trial"):
                 if key in packet:
                     self._data[key] = copy.deepcopy(packet[key])
-            if any(key in packet for key in NEW_REWARD_PROTOCOL_COUNTER_DEFAULTS):
+            if any(key in packet for key in NEW_REWARD_PROTOCOL_COUNTER_DEFAULTS) or (
+                    flat is not None and packet["protocol"] == REWARD_CONDITIONING):
                 self._data["new_reward_protocol_behavior_available"] = True
             for key in SESSION_COUNTER_DEFAULTS:
                 if key in packet:
@@ -266,7 +276,10 @@ class MonitorState(object):
         with self._lock:
             current_time = time.monotonic() if now is None else now
             age = None if self._last_received is None else max(0.0, current_time - self._last_received)
-            connected = age is not None and age <= self.stale_after_sec
+            stale_after = self.stale_after_sec
+            if self._reports_per_trial:
+                stale_after = max(stale_after, STALE_AFTER_SEC)
+            connected = age is not None and age <= stale_after
             result = copy.deepcopy(self._data)
             result["lick_aggregate_available"] = self._lick_aggregate_available
             result["rig"] = copy.deepcopy(self._generic)
