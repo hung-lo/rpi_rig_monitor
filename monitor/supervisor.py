@@ -5,11 +5,14 @@ import datetime
 import fcntl
 import json
 import os
+import signal
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import time
+import traceback
 import uuid
 from pathlib import Path
 
@@ -21,6 +24,21 @@ TERMINAL_STATES = ("COMPLETE", "ERROR", "ABORTED")
 CONTROL_ACTIONS = ("start", "stop", "abort", "bait_left", "bait_right")
 SUPERVISOR_SCHEMA_VERSION = 1
 ENGINE_CONTROL_SCHEMA_VERSION = 1
+# A launch is answered after this long even when the experiment is still preparing; the
+# supervisor loop then follows it to READY. Keep it below the client's status timeout.
+PREPARE_REPLY_SEC = 1.0
+DEFAULT_PREPARE_TIMEOUT_SEC = 300.0
+STATUS_TIMEOUT_SEC = 2.0
+COMMAND_TIMEOUT_SEC = 10.0
+MAX_REQUEST_BYTES = 65536
+MAX_RESPONSE_BYTES = 1048576
+# Status replies list earlier sessions by these fields; the state file keeps full records.
+HISTORY_STATUS_FIELDS = (
+    "session_id", "protocol_id", "preset_id", "protocol_display_name", "preset_display_name",
+    "subject_id", "operator", "state", "started_at_utc", "exit_status", "terminal_reason",
+    "engine_error_summary", "launch_error", "session_output_path", "stdout_path", "stderr_path",
+    "control_state_path",
+)
 
 
 class SupervisorError(Exception):
@@ -56,7 +74,8 @@ def _new_record():
         "stdout_path": None, "stderr_path": None, "capabilities": {},
         "recent_events": [], "process_running": False, "control_connected": False,
         "recovery_state": "IDLE", "session_history": [], "prepare_request_id": None,
-        "control_acks": {},
+        "control_acks": {}, "operator": None,
+        "launch_error": None, "prepare_stop_reason": None,
     }
 
 
@@ -119,15 +138,15 @@ def _write_json_atomic(path, value):
             pass
 
 
-def _rpc(path, request, timeout=2.0):
+def _rpc(path, request, timeout=STATUS_TIMEOUT_SEC):
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.settimeout(timeout)
     try:
         client.connect(str(path))
         client.sendall(json.dumps(request, separators=(",", ":")).encode("utf-8") + b"\n")
         with client.makefile("rb") as stream:
-            response = stream.readline(65537)
-        if not response or len(response) > 65536:
+            response = stream.readline(MAX_RESPONSE_BYTES + 1)
+        if not response or len(response) > MAX_RESPONSE_BYTES:
             raise SupervisorError("empty or oversized local control response")
         try:
             decoded = json.loads(response.decode("utf-8"))
@@ -150,8 +169,10 @@ class SupervisorClient:
             raise ValueError("Unix socket path must be shorter than 108 bytes")
 
     def request(self, request):
+        # A command also waits for the experiment's own answer, so allow it more time.
+        timeout = COMMAND_TIMEOUT_SEC if request.get("command") == "control" else STATUS_TIMEOUT_SEC
         try:
-            return _rpc(self.socket_path, request)
+            return _rpc(self.socket_path, request, timeout=timeout)
         except (OSError, ValueError) as exc:
             raise SupervisorError(f"supervisor unavailable: {exc}")
 
@@ -161,10 +182,12 @@ class SupervisorClient:
 
 
 class SupervisorServer:
-    def __init__(self, state_dir, socket_path, telemetry_port=5055, registry=None):
+    def __init__(self, state_dir, socket_path, telemetry_port=5055, registry=None,
+                 prepare_timeout_sec=DEFAULT_PREPARE_TIMEOUT_SEC):
         self.state_dir = Path(state_dir).resolve()
         self.socket_path = Path(socket_path).resolve()
         self.telemetry_port = telemetry_port
+        self.prepare_timeout_sec = prepare_timeout_sec
         self.registry = registry or default_registry()
         self.profile_store = ProfileStore(self.state_dir / "profiles", self.registry)
         self.state_file = self.state_dir / "supervisor-state.json"
@@ -367,6 +390,42 @@ class SupervisorServer:
     def _refresh(self):
         if not self.record.get("session_id"):
             return
+        self._refresh_task()
+        if self.record["state"] != "PREPARING" or not self.record.get("process_running"):
+            return
+        if not self.record.get("control_connected"):
+            # The experiment cannot take commands yet, but its launch can still be cancelled.
+            self.record["capabilities"] = {"abort": True}
+        started = self.record.get("started_monotonic")
+        if (not self.record.get("prepare_stop_reason") and started is not None
+                and time.monotonic() - started >= self.prepare_timeout_sec):
+            self._stop_preparation("prepare_timeout")
+
+    def _stop_preparation(self, reason):
+        """Ask an experiment that has not reached READY to exit; its exit ends the session."""
+        self.record["prepare_stop_reason"] = reason
+        self.record["launch_error"] = (
+            "launch cancelled by the operator" if reason == "operator_abort" else
+            f"preparation took longer than {self.prepare_timeout_sec:g} s and was stopped")
+        self._save()
+        try:
+            os.kill(int(self.record["pid"]), signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+    def _preparation_exit_error(self):
+        """Why a launch ended early, with the experiment's own last error line if it left one."""
+        message = "experiment exited during preparation"
+        try:
+            with open(self.record["stderr_path"], "rb") as stream:
+                stream.seek(0, os.SEEK_END)
+                stream.seek(max(0, stream.tell() - 4096))
+                lines = stream.read().decode("utf-8", "replace").strip().splitlines()
+        except (OSError, TypeError):
+            lines = []
+        return message + (": " + lines[-1].strip()[:200] if lines else "")
+
+    def _refresh_task(self):
         previous = (self.record["state"], self.record.get("exit_status"),
                     self.record.get("process_running"), self.record.get("control_connected"),
                     self.record.get("recovery_state"), tuple(self.record.get("capabilities", {}).items()),
@@ -385,10 +444,14 @@ class SupervisorServer:
             self.record["recovery_state"] = "EXITED"
             if self.process is not None:
                 self.record["exit_status"] = self.process.poll()
+            preparing = self.record["state"] == "PREPARING"
             recovered = self._recover_terminal_state()
             if not recovered and self.record["state"] in ACTIVE_STATES:
-                self.record["state"] = "ERROR"
+                cancelled = preparing and self.record.get("prepare_stop_reason") == "operator_abort"
+                self.record["state"] = "ABORTED" if cancelled else "ERROR"
                 self.record["lifecycle_source"] = "supervisor_process_exit"
+                if preparing and not self.record.get("launch_error"):
+                    self.record["launch_error"] = self._preparation_exit_error()
                 self.record["recent_events"].insert(0, {"event": "experiment_exit_without_final_state"})
                 del self.record["recent_events"][50:]
             self._save_if_changed(previous)
@@ -417,6 +480,7 @@ class SupervisorServer:
                     status.get("state") not in ACTIVE_STATES + TERMINAL_STATES + ("IDLE",)):
                 self.record["control_connected"] = False
                 self.record["recovery_state"] = "CONTROL_MISMATCH"
+                self.record["recovery_diagnostic"] = "the experiment reported a different session or protocol"
                 self._save_if_changed(previous)
                 return
             instance_id = status.get("control_instance_id")
@@ -478,7 +542,12 @@ class SupervisorServer:
             self.record["control_connected"] = False
             self._learn_control_instance_from_state_file()
             if not self._recover_terminal_state():
-                self.record["recovery_state"] = "CONTROL_UNAVAILABLE"
+                if self.record["state"] == "PREPARING":
+                    # Normal while the experiment is still starting, so not a fault to report.
+                    self.record["recovery_state"] = "STARTING"
+                    self.record["recovery_diagnostic"] = None
+                else:
+                    self.record["recovery_state"] = "CONTROL_UNAVAILABLE"
         except SupervisorError as exc:
             self.record["control_connected"] = False
             self.record["recovery_state"] = "CONTROL_MISMATCH"
@@ -497,14 +566,18 @@ class SupervisorServer:
 
     def snapshot(self):
         self._refresh()
-        result = dict(self.record)
+        # Acknowledgements and full past records grow with use; a reply must not.
+        result = {key: value for key, value in self.record.items() if key != "control_acks"}
         result["capabilities"] = dict(self.record.get("capabilities", {}))
         result["recent_events"] = list(self.record.get("recent_events", []))
-        result["session_history"] = list(self.record.get("session_history", []))
+        result["session_history"] = [
+            {key: session.get(key) for key in HISTORY_STATUS_FIELDS}
+            for session in self.record.get("session_history", []) if isinstance(session, dict)
+        ]
         return result
 
     def prepare(self, protocol_id, request_id=None, preset_id="standard", runtime_fields=None,
-                parameters=None, profile_ref=None):
+                parameters=None, profile_ref=None, operator=None):
         if runtime_fields is None:
             runtime_fields = {}
         if parameters is None:
@@ -603,7 +676,7 @@ class SupervisorServer:
                 "engine_lifecycle_metadata",
                 "state", "pid", "process_starttime", "process_boot_id",
                 "process_group_id", "process_session_id", "command", "config_path", "started_at_utc",
-                "exit_status", "stdout_path", "stderr_path")})
+                "exit_status", "stdout_path", "stderr_path", "operator", "launch_error")})
         self.record = _new_record()
         self.record["session_history"] = history[:20]
         self.record["control_acks"] = control_acks
@@ -636,7 +709,7 @@ class SupervisorServer:
                             "started_at": time.time(),
                             "started_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                             "started_monotonic": time.monotonic(), "control_endpoint": endpoint,
-                            "prepare_request_id": request_id,
+                            "prepare_request_id": request_id, "operator": operator,
                             "stdout_path": str(stdout_path), "stderr_path": str(stderr_path)})
         self._save()
         try:
@@ -664,55 +737,28 @@ class SupervisorServer:
             raise SupervisorError("unable to verify launched process identity")
         self.record.update(identity)
         self.record["process_running"] = True
+        self.record["recovery_state"] = "STARTING"
         self._save()
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if self.process.poll() is not None:
-                self._refresh()
-                self.record["exit_status"] = self.process.returncode
-                self._save()
-                detail = self.record.get("engine_error_summary")
-                message = "experiment exited during preparation"
-                if detail:
-                    message += ": " + detail
-                raise SupervisorError(message)
-            try:
-                status = self._task_request({"command": "status"}).get("status", {})
-                if (not isinstance(status, dict) or status.get("session_id") != session_id or
-                        status.get("protocol") != launch.engine_protocol_id or
-                        status.get("state") not in ACTIVE_STATES + TERMINAL_STATES + ("IDLE",)):
-                    raise SupervisorError("experiment control endpoint identity mismatch")
-                instance_id = status.get("control_instance_id")
-                if launch.control_state_path and (
-                        type(status.get("control_schema_version")) is not int
-                        or status["control_schema_version"] != ENGINE_CONTROL_SCHEMA_VERSION
-                        or not isinstance(instance_id, str) or not instance_id):
-                    raise SupervisorError("experiment status omitted durable-state identity")
-                self.record["state"] = status.get("state", "PREPARING")
-                self.record["engine_session_id"] = status.get("session_id")
-                if isinstance(instance_id, str) and instance_id:
-                    self.record["control_instance_id"] = instance_id
-                self.record["lifecycle_source"] = "live_control_socket"
-                self.record["recovery_diagnostic"] = None
-                capabilities = status.get("capabilities", {})
-                self.record["capabilities"] = capabilities if isinstance(capabilities, dict) else {}
-                self.record["control_connected"] = True
-                self.record["recovery_state"] = "CONNECTED"
-                self._save()
-                if self.record["state"] == "READY":
-                    return self.snapshot()
-            except (OSError, SupervisorError):
-                self._learn_control_instance_from_state_file()
+        deadline = time.monotonic() + PREPARE_REPLY_SEC
+        while True:
+            self._refresh()
+            if self.record["state"] != "PREPARING" or time.monotonic() >= deadline:
+                break
             time.sleep(0.05)
-        self.process.terminate()
-        self.record["state"] = "ERROR"
-        self.record["capabilities"] = {}
-        self.record["exit_status"] = self.process.wait(timeout=2.0)
-        self._save()
-        raise SupervisorError("experiment did not become READY")
+        if self.record["state"] in TERMINAL_STATES:
+            # The experiment reports its failure just before it exits.
+            try:
+                self.process.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                pass
+            self._refresh()
+            message = self.record.get("launch_error") or "experiment exited during preparation"
+            detail = self.record.get("engine_error_summary")
+            raise SupervisorError(message + (": " + detail if detail else ""))
+        return self.snapshot()
 
     def control(self, command, protocol_id=None, request_id=None, preset_id="standard", runtime_fields=None,
-                parameters=None, profile_ref=None):
+                parameters=None, profile_ref=None, operator=None):
         if command not in CONTROL_ACTIONS + ("prepare",):
             raise SupervisorError("unsupported control action")
         request_id = request_id or str(uuid.uuid4())
@@ -738,11 +784,17 @@ class SupervisorServer:
                 return self.snapshot()
             return {"ack": cached["ack"], "status": self.snapshot()}
         if command == "prepare":
-            result = self.prepare(protocol_id, request_id, preset_id, runtime_fields, parameters, profile_ref)
+            result = self.prepare(protocol_id, request_id, preset_id, runtime_fields, parameters, profile_ref,
+                                  operator)
             self._remember_ack(request_id, signature, result=True)
             return result
         self._refresh()
         status = self.record
+        if (command == "abort" and status["state"] == "PREPARING" and status.get("process_running")
+                and not status.get("control_connected")):
+            self._stop_preparation("operator_abort")
+            self._remember_ack(request_id, signature, result=True)
+            return {"ack": {"ok": True, "state": "PREPARING"}, "status": self.snapshot()}
         if not status.get("control_connected"):
             raise SupervisorError("experiment process is alive but its control endpoint is unavailable; task left running")
         if command in ("bait_left", "bait_right"):
@@ -818,7 +870,7 @@ class SupervisorServer:
             expected = {"command", "action", "request_id"}
             if action == "prepare":
                 expected.update(("protocol_id", "preset_id", "fields"))
-                optional = {"parameters", "profile_ref"}
+                optional = {"parameters", "profile_ref", "operator"}
                 if set(request) - expected and not (set(request) - expected).issubset(optional):
                     return {"ok": False, "error": "invalid control request", "status": self.snapshot()}
             if (not expected.issubset(request) or
@@ -828,7 +880,8 @@ class SupervisorServer:
                 return {"ok": True, "result": self.control(
                     action, request.get("protocol_id"), request.get("request_id"),
                     request.get("preset_id", "standard"), request.get("fields", {}),
-                    request.get("parameters", {}), request.get("profile_ref"))}
+                    request.get("parameters", {}), request.get("profile_ref"),
+                    request.get("operator"))}
             except SupervisorError as exc:
                 request_id = request.get("request_id")
                 if isinstance(request_id, str) and request_id and request_id not in self.record.get("control_acks", {}):
@@ -843,6 +896,24 @@ class SupervisorServer:
             self.stop_requested = True
             return {"ok": True}
         return {"ok": False, "error": "unknown supervisor command"}
+
+    def _serve(self, connection):
+        """Answer one client; a slow, silent, or vanished client only loses its own reply."""
+        try:
+            connection.settimeout(1.0)
+            request = _read_request(connection)
+            try:
+                response = self.handle(request)
+            except (OSError, SupervisorError, ValueError, TypeError, KeyError,
+                    subprocess.TimeoutExpired) as exc:
+                response = {"ok": False, "error": str(exc)}
+            except Exception:
+                traceback.print_exc()
+                response = {"ok": False, "error": "internal supervisor error; see the supervisor log"}
+            connection.settimeout(3.0)
+            connection.sendall(json.dumps(response, separators=(",", ":")).encode("utf-8") + b"\n")
+        except OSError as exc:
+            print(f"supervisor client dropped: {exc}", file=sys.stderr, flush=True)
 
     def serve_forever(self):
         self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -864,22 +935,23 @@ class SupervisorServer:
                 os.chmod(str(self.socket_path), 0o600)
                 server.listen(8)
                 server.settimeout(0.25)
+                last_problem = None
                 try:
                     while not self.stop_requested:
-                        self._refresh()
+                        # A full disk or a bad reply must not end supervision of a live session.
+                        try:
+                            self._refresh()
+                            last_problem = None
+                        except Exception as exc:
+                            if repr(exc) != last_problem:
+                                last_problem = repr(exc)
+                                traceback.print_exc()
                         try:
                             connection, _ = server.accept()
-                        except TimeoutError:
+                        except socket.timeout:
                             continue
                         with connection:
-                            connection.settimeout(3.0)
-                            request = _read_request(connection)
-                            try:
-                                response = self.handle(request)
-                            except (OSError, SupervisorError, ValueError, TypeError, KeyError,
-                                    subprocess.TimeoutExpired) as exc:
-                                response = {"ok": False, "error": str(exc)}
-                            connection.sendall(json.dumps(response, separators=(",", ":")).encode("utf-8") + b"\n")
+                            self._serve(connection)
                 finally:
                     server.close()
                     try:
@@ -893,7 +965,7 @@ class SupervisorServer:
 
 def _read_request(connection):
     data = bytearray()
-    while len(data) <= 65536:
+    while len(data) <= MAX_REQUEST_BYTES:
         chunk = connection.recv(4096)
         if not chunk or b"\n" in chunk:
             data.extend(chunk.split(b"\n", 1)[0])
@@ -913,10 +985,15 @@ def main(argv=None):
     parser.add_argument("--telemetry-port", type=int, default=5055)
     parser.add_argument("--protocol-registry", type=Path,
                         default=os.environ.get("RIG_MONITOR_PROTOCOL_REGISTRY"))
+    parser.add_argument("--prepare-timeout-sec", type=float,
+                        default=float(os.environ.get("RIG_MONITOR_PREPARE_TIMEOUT_SEC",
+                                                     DEFAULT_PREPARE_TIMEOUT_SEC)),
+                        help="stop a launch that has not become ready after this long")
     args = parser.parse_args(argv)
     socket_path = args.socket_path or args.state_dir / "supervisor.sock"
     return SupervisorServer(args.state_dir, socket_path, args.telemetry_port,
-                            registry=default_registry(args.protocol_registry)).serve_forever()
+                            registry=default_registry(args.protocol_registry),
+                            prepare_timeout_sec=args.prepare_timeout_sec).serve_forever()
 
 
 if __name__ == "__main__":

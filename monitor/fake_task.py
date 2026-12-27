@@ -70,7 +70,7 @@ def main(argv=None):
                 server.settimeout(0.25)
             try:
                 connection, _ = server.accept()
-            except TimeoutError:
+            except socket.timeout:
                 if state["state"] in TERMINAL and now - terminal_at >= 0.5:
                     break
                 continue

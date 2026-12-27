@@ -1,6 +1,7 @@
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -53,9 +54,9 @@ class SupervisorTests(unittest.TestCase):
         finally:
             self.temporary.cleanup()
 
-    def _start_supervisor(self, registry_file=None):
+    def _start_supervisor(self, registry_file=None, extra_args=()):
         command = [sys.executable, "-m", "monitor.supervisor", "--state-dir", str(self.state_dir),
-                   "--socket-path", str(self.socket_path), "--telemetry-port", "0"]
+                   "--socket-path", str(self.socket_path), "--telemetry-port", "0", *extra_args]
         environment = os.environ.copy()
         environment.pop("RIG_MONITOR_PROTOCOL_REGISTRY", None)
         if registry_file is not None:
@@ -76,10 +77,10 @@ class SupervisorTests(unittest.TestCase):
                 time.sleep(0.05)
         self.fail("supervisor did not start")
 
-    def _restart_supervisor(self, registry_file=None):
+    def _restart_supervisor(self, registry_file=None, extra_args=()):
         self.daemon.terminate()
         self.daemon.wait(timeout=3)
-        self._start_supervisor(registry_file=registry_file)
+        self._start_supervisor(registry_file=registry_file, extra_args=extra_args)
 
     def _terminate_recorded_task(self):
         try:
@@ -109,6 +110,8 @@ class SupervisorTests(unittest.TestCase):
         response = self._response(action, protocol, preset_id=preset_id, fields=fields,
                                   parameters=parameters, profile_ref=profile_ref)
         self.assertTrue(response.get("ok"), response.get("error"))
+        if action == "prepare" and response["result"]["state"] == "PREPARING":
+            return self._wait_for("READY")
         return response.get("result")
 
     def _status(self):
@@ -175,6 +178,106 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(history[0]["session_id"], complete["session_id"])
         self.assertEqual(history[0]["stdout_path"], complete["stdout_path"])
         self.assertTrue(Path(history[0]["stdout_path"]).is_file())
+
+    def _use_slow_task(self, delay_sec, extra_args=()):
+        """Register the fake task behind a delay in which it has no control socket yet."""
+        script = self.state_dir / "slow_task.py"
+        script.write_text(f"""
+import sys, time
+sys.path.insert(0, {str(ROOT)!r})
+print("camera 2 is not connected", file=sys.stderr, flush=True)
+time.sleep({delay_sec!r})
+from monitor.fake_task import main
+raise SystemExit(main())
+""")
+        registry_file = self.state_dir / "slow.json"
+        registry_file.write_text(json.dumps({"schema_version": 1, "protocols": [{
+            "protocol_id": "slow", "display_name": "Slow", "description": "Slow to prepare",
+            "adapter_type": "unix_json_v1", "engine_protocol_id": "fake",
+            "executable": [sys.executable, str(script)], "runtime_fields": [],
+            "presets": [{"preset_id": "standard", "display_name": "Standard"}],
+        }]}))
+        self._restart_supervisor(registry_file=registry_file, extra_args=extra_args)
+
+    def _prepare_slow(self):
+        return self.client.request({"command": "control", "action": "prepare", "protocol_id": "slow",
+                                    "preset_id": "standard", "fields": {},
+                                    "request_id": uuid.uuid4().hex, "operator": "Test User"})
+
+    def _wait_for_exit(self):
+        deadline = time.monotonic() + 5
+        while self._status()["process_running"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(self._status()["process_running"])
+
+    def test_slow_launch_is_followed_to_ready_without_losing_the_supervisor(self):
+        self._use_slow_task(2.5)
+        started = time.monotonic()
+        response = self._prepare_slow()
+        self.assertLess(time.monotonic() - started, 2.0, "a launch must be answered before clients give up")
+        self.assertTrue(response["ok"], response.get("error"))
+        preparing = response["result"]
+        self.assertEqual(preparing["state"], "PREPARING")
+        self.assertEqual(preparing["recovery_state"], "STARTING")
+        self.assertIsNone(preparing["recovery_diagnostic"])
+        self.assertEqual(preparing["capabilities"], {"abort": True})
+        self.assertFalse(self._prepare_slow()["ok"], "a preparing session blocks a second launch")
+        ready = self._wait_for("READY", timeout=8)
+        self.assertEqual(ready["pid"], preparing["pid"])
+        self.assertEqual(ready["recovery_state"], "CONNECTED")
+        self.assertEqual(ready["operator"], "Test User")
+        self.assertIsNone(self.daemon.poll())
+        self._control("abort")
+        self._wait_for_exit()
+
+    def test_operator_can_cancel_a_launch_before_the_control_socket_exists(self):
+        self._use_slow_task(30)
+        self.assertEqual(self._prepare_slow()["result"]["state"], "PREPARING")
+        self.assertTrue(self._response("abort")["ok"])
+        cancelled = self._wait_for("ABORTED")
+        self.assertFalse(cancelled["process_running"])
+        self.assertIn("cancelled", cancelled["launch_error"])
+        self.assertEqual(self._control("prepare", "fake")["state"], "READY")
+
+    def test_launch_that_never_becomes_ready_is_stopped(self):
+        self._use_slow_task(30, extra_args=("--prepare-timeout-sec", "1.5"))
+        self.assertEqual(self._prepare_slow()["result"]["state"], "PREPARING")
+        failed = self._wait_for("ERROR")
+        self.assertFalse(failed["process_running"])
+        self.assertIn("longer than 1.5 s", failed["launch_error"])
+        self.assertIsNone(self.daemon.poll())
+
+    def test_failed_launch_reports_the_last_line_the_experiment_printed(self):
+        self._use_slow_task(30)
+        self.assertEqual(self._prepare_slow()["result"]["state"], "PREPARING")
+        os.kill(self._status()["pid"], signal.SIGKILL)
+        self.assertEqual(self._wait_for("ERROR")["launch_error"],
+                         "experiment exited during preparation: camera 2 is not connected")
+
+    def test_silent_and_vanished_clients_do_not_stop_the_supervisor(self):
+        silent = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        silent.connect(str(self.socket_path))
+        time.sleep(1.3)
+        silent.close()
+        for payload in (b"", b'{"command":"status"}\n', b"not json\n"):
+            vanished = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            vanished.connect(str(self.socket_path))
+            vanished.sendall(payload)
+            vanished.close()
+        self.assertEqual(self._status()["state"], "IDLE")
+        self.assertIsNone(self.daemon.poll())
+
+    def test_status_reply_stays_small_after_many_sessions(self):
+        state_dir = self.state_dir / "long-use"
+        server = SupervisorServer(state_dir, state_dir / "supervisor.sock", telemetry_port=0)
+        server.record["control_acks"] = {str(index): {"ack": {"status": "x" * 4000}} for index in range(128)}
+        server.record["session_history"] = [
+            {"session_id": f"session-{index}", "state": "COMPLETE", "command": ["x" * 4000],
+             "launch_metadata": {"config": "x" * 4000}} for index in range(20)]
+        status = server.snapshot()
+        self.assertLess(len(json.dumps(status)), 16384)
+        self.assertEqual(status["session_history"][0]["session_id"], "session-0")
+        self.assertEqual(len(server.record["control_acks"]), 128, "retries still need the saved answers")
 
     def test_supervisor_and_flask_restart_adopt_running_task(self):
         ready = self._control("prepare", "fake")
