@@ -28,9 +28,20 @@
         <div id="supervisor-connection" class="status stale"><span class="dot"></span><span>SUPERVISOR OFFLINE</span></div>
       </div>
     </header>
-    <p class="meta telemetry-meta">Telemetry session: <span id="session-id">—</span> · Protocol: <span id="protocol">—</span> · Contingency: <span id="contingency-phase">—</span></p>
+    <p class="meta telemetry-meta">Started by: <span id="session-operator">—</span> · Last update: <span id="telemetry-age">—</span> · Telemetry session: <span id="session-id">—</span> · Protocol: <span id="protocol">—</span> · Contingency: <span id="contingency-phase">—</span></p>
 
     <section class="card operator-panel" aria-label="Session controls">
+      <form id="sign-in-form" class="sign-in" autocomplete="off">
+        <label for="operator-name">Your name</label>
+        <input id="operator-name" type="text" maxlength="64" autocomplete="off" disabled>
+        <label for="control-token">Rig password</label>
+        <input id="control-token" type="password" autocomplete="off" aria-describedby="control-help" disabled>
+        <button id="sign-in-button" type="submit" disabled>Sign in</button>
+      </form>
+      <div id="signed-in" class="sign-in" hidden>
+        <span>Signed in as <b id="signed-in-name">—</b></span>
+        <button id="sign-out-button" type="button">Sign out</button>
+      </div>
       <details id="launch-options" class="launch-options" open>
         <summary>Protocol and session setup</summary>
         <div class="launch-fields">
@@ -39,8 +50,6 @@
           <label for="preset-select">Preset</label>
           <select id="preset-select" disabled><option value="">Loading presets…</option></select>
           <div id="runtime-fields" class="runtime-fields"></div>
-          <label for="control-token">Control token</label>
-          <input id="control-token" type="password" autocomplete="off" aria-describedby="control-help">
         </div>
       </details>
       <details id="session-settings" class="session-settings">
@@ -66,19 +75,20 @@
         <button id="stop-button" type="button" disabled>Stop</button>
         <button id="abort-button" class="danger" type="button" disabled>Abort</button>
       </div>
+      <p id="prepare-hint" class="control-help prepare-hint" hidden></p>
       <div id="manual-bait-area" class="manual-bait-area">
         <strong>Manual Bait</strong>
         <span id="manual-bait-explanation">Manual bait is unavailable until the active engine advertises a calibrated reward action.</span>
         <button id="bait-left-button" type="button" hidden disabled>Bait left</button>
         <button id="bait-right-button" type="button" hidden disabled>Bait right</button>
       </div>
-      <p id="control-help" class="control-help">Controls require a server-configured token. Commands go through the supervisor and experiment control socket.</p>
+      <p id="control-help" class="control-help">Sign in to control the rig. Commands go through the supervisor and experiment control socket.</p>
       <p id="control-message" class="control-message" role="status" aria-live="polite"></p>
     </section>
 
     <section class="grid live-grid" aria-label="Live experiment status">
       <article class="card stimulus-card">
-        <p class="eyebrow">CURRENT STIMULUS</p>
+        <p class="eyebrow" id="stimulus-title">CURRENT STIMULUS</p>
         <div class="preview"><img id="preview-image" alt="Current natural image source preview" hidden><span id="stimulus-preview-empty" class="stimulus-preview-empty">No active stimulus</span><span id="preview-message" hidden>Stimulus image unavailable</span></div>
         <div class="stimulus-identity">
           <div class="filename" id="image">—</div>
@@ -97,7 +107,7 @@
           <div class="metric-grid task-metrics">
             <div class="metric-row"><span>Phase</span><strong id="phase">—</strong></div>
             <div class="metric-row" id="contingency-row"><span>Condition</span><strong id="phase-contingency">—</strong></div>
-            <div class="metric-row"><span>Trial / image</span><strong id="trial">—</strong></div>
+            <div class="metric-row"><span id="trial-label">Trial / image</span><strong id="trial">—</strong></div>
             <div class="metric-row"><span>Block</span><strong id="block">—</strong></div>
             <div class="metric-row"><span>ETA</span><strong id="eta">—</strong></div>
           </div>
@@ -128,7 +138,8 @@
               <div class="metric-row"><span>R+ − R− discrimination</span><strong id="r-discrimination">—</strong></div>
               <div class="metric-row"><span>R+ omission anticipatory lick</span><strong id="r-plus-omission-rate">—</strong></div>
               <div class="metric-row"><span>Reversal readiness</span><strong id="reversal-readiness">—</strong></div>
-              <div class="metric-row"><span>Water delivered</span><strong id="new-water-delivered">—</strong></div>
+              <div class="metric-row"><span>Reward water</span><strong id="new-water-delivered">—</strong></div>
+              <div class="metric-row"><span>Total water with test drops</span><strong id="new-total-water">—</strong></div>
             </div>
             <details class="inline-details">
               <summary>Exposure and water breakdown</summary>
@@ -141,7 +152,7 @@
                 <div class="metric-row"><span>Likely consumed</span><strong id="new-water-likely-consumed">—</strong></div>
                 <div class="metric-row"><span>Reward volume</span><strong id="new-reward-volume">—</strong></div>
               </div>
-              <p class="behavior-help">R+ and R− rates use experiment cumulative counters. Readiness is operator feedback only; it never changes the task.</p>
+              <p class="behavior-help">R+ and R− rates use experiment cumulative counters. Reversal readiness is judged only after all 500 trials. It is operator feedback only and never changes the task.</p>
             </details>
           </div>
         </div>

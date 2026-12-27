@@ -33,6 +33,10 @@
   function setHidden(id, hidden) { $(id).hidden = hidden; }
   function formatInteger(value) { return finiteNumber(value) ? String(value) : "—"; }
   function formatSeconds(value) { return finiteNumber(value) ? String(Number(value.toFixed(1))) + " s" : "—"; }
+  function formatDuration(seconds) {
+    if (seconds < 90) return Math.round(seconds) + " s";
+    return seconds < 5400 ? Math.round(seconds / 60) + " min" : Number((seconds / 3600).toFixed(1)) + " h";
+  }
   function formatAge(value) { return finiteNumber(value) ? String(Number(value.toFixed(2))) + " s ago" : "—"; }
   function formatSpoutFraction(numerator, denominator) {
     if (!finiteNumber(numerator) || !finiteNumber(denominator) || denominator === 0) return "—";
@@ -254,6 +258,8 @@
   function protocolRate(numerator, denominator) {
     return finiteNumber(numerator) && finiteNumber(denominator) && denominator > 0 ? numerator / denominator : null;
   }
+  // rpi_vstim judges reversal readiness only after this many trials; a few early trials mean little.
+  var FULL_SESSION_TRIALS = 500;
   function renderPartialReversalBehavior(data) {
     var plusRate = protocolRate(data.task_r_plus_cue_anticipatory_lick_trials_session, data.task_r_plus_cue_trials_completed_session);
     var minusRate = protocolRate(data.task_r_minus_cue_anticipatory_lick_trials_session, data.task_r_minus_cue_trials_completed_session);
@@ -263,7 +269,10 @@
     $("r-discrimination").textContent = plusRate === null || minusRate === null ? "—" : (plusRate >= minusRate ? "+" : "") + Math.round((plusRate - minusRate) * 100) + " pp";
     $("r-plus-omission-rate").textContent = protocolFraction(data.task_r_plus_omission_anticipatory_lick_trials_session, data.task_r_plus_omission_trials_completed_session);
     var readiness = "—";
-    if (plusRate !== null) {
+    var plusTrials = data.task_r_plus_cue_trials_completed_session, minusTrials = data.task_r_minus_cue_trials_completed_session;
+    if (finiteNumber(plusTrials) && finiteNumber(minusTrials) && plusTrials + minusTrials < FULL_SESSION_TRIALS) {
+      readiness = ["COMPLETE", "ERROR", "ABORTED"].indexOf(lifecycleState(data)) >= 0 ? "NOT ASSESSED" : "AFTER " + FULL_SESSION_TRIALS + " TRIALS";
+    } else if (plusRate !== null && finiteNumber(minusTrials)) {
       readiness = plusRate < 0.8 ? "NOT YET" : (minusRate !== null && (minusRate >= 0.5 || plusRate - minusRate < 0.2) ? "CHECK DISCRIMINATION" : "READY CANDIDATE");
     }
     $("reversal-readiness").textContent = readiness;
@@ -273,6 +282,7 @@
     $("medium-r-minus-rate").textContent = protocolFraction(data.task_medium_r_minus_cue_anticipatory_lick_trials_session, data.task_medium_r_minus_cue_trials_completed_session);
     $("low-r-minus-rate").textContent = protocolFraction(data.task_low_r_minus_cue_anticipatory_lick_trials_session, data.task_low_r_minus_cue_trials_completed_session);
     $("new-water-delivered").textContent = formatWater(data.task_water_delivered_ul_session, false);
+    $("new-total-water").textContent = formatWater(data.total_water_ul_session, false);
     $("new-water-likely-consumed").textContent = formatWater(data.task_water_likely_consumed_ul_session, true);
     $("new-reward-volume").textContent = formatWater(data.reward_volume_ul_per_train, false);
   }
@@ -365,14 +375,20 @@
     var supervisorMatches = supervisor.session_id && (!data.session_id || supervisor.session_id === data.session_id);
     var activeProtocol = supervisorMatches ? (supervisor.protocol_id || supervisor.protocol || data.protocol || rigSession.protocol) :
       (data.protocol || rigSession.protocol);
+    // The suite writes protocol names with hyphens, and the registry with underscores.
+    activeProtocol = String(activeProtocol || "").replace(/-/g, "_");
     var isSpout = activeProtocol === "spout_training";
     var isNewProtocol = activeProtocol === "exposure_reward_partial_reversal_v1" || data.protocol_version === "exposure_reward_partial_reversal_v1" || data.new_reward_protocol_behavior_available === true;
-    var isNatural = activeProtocol === "natural-images" || activeProtocol === "natural_images";
+    var isNatural = activeProtocol === "natural_images";
     var isLegacyReward = activeProtocol === "reward_conditioning";
     var isBaitPhase = data.phase === "MANUAL_BAIT" || data.phase === "MANUAL_START_DELAY";
     var isBaitView = isSpout && (isBaitPhase || (!data.phase && data.manual_bait_active === true));
     $("session-id").textContent = text(data.session_id); $("protocol").textContent = text(data.protocol);
     $("contingency-phase").textContent = text(data.contingency_phase);
+    $("telemetry-age").textContent = finiteNumber(data.last_packet_age_sec) ? formatDuration(data.last_packet_age_sec) + " ago" : "—";
+    // Water sessions report a trial once it is over, so the picture is not what is on screen now.
+    $("stimulus-title").textContent = data.stimulus_is_last_trial === true && !isNatural ? "STIMULUS OF THE LAST FINISHED TRIAL" : "CURRENT STIMULUS";
+    $("trial-label").textContent = data.stimulus_is_last_trial === true && !isNatural ? "Trials finished" : "Trial / image";
     renderNaturalStimulus(data, isNatural);
     renderLickActivity(data);
     $("connection").className = "status " + (data.connected ? "live" : "stale"); $("connection").lastElementChild.textContent = data.status || "STALE";
@@ -420,7 +436,7 @@
     }
     renderHistory(data, isSpout, isNewProtocol);
   }
-  var operatorToken = "";
+  var signedInOperator = null;
   var protocolChoices = [];
   var runtimeFieldInputs = {};
   var parameterInputs = {};
@@ -514,7 +530,7 @@
       (dirty ? "Unsaved changes" : "Profile v" + selectedProfile.version)) : (dirty ? "Unsaved changes" : "Defaults");
     $("settings-dirty").textContent = label;
     $("settings-dirty").className = "settings-dirty" + (dirty || (selectedProfile && selectedProfile.valid === false) ? " dirty" : "");
-    var hasFields = definitions.length > 0, authorized = operatorToken.length > 0;
+    var hasFields = definitions.length > 0, authorized = !!signedInOperator;
     $("profile-save-button").disabled = !hasFields || !authorized || !parameterInputsValid() || !$("profile-name").value.trim();
     $("profile-update-button").disabled = !hasFields || !authorized || !selectedProfile ||
       !Number.isInteger(selectedProfile.version) || !parameterInputsValid() || !$("profile-name").value.trim();
@@ -600,15 +616,6 @@
     updateSettingsSummary();
     loadProfiles();
   }
-  function runtimeFieldsValid() {
-    var protocol = selectedProtocol();
-    if (!protocol) return false;
-    return protocol.runtime_fields.every(function (field) {
-      var input = runtimeFieldInputs[field.name];
-      return !!input && (!field.required || input.checkValidity()) &&
-        (input.value === "" || input.checkValidity());
-    }) && settingsValid();
-  }
   function renderPresets() {
     var select = $("preset-select"), protocol = selectedProtocol(); clear(select);
     if (!protocol) {
@@ -642,6 +649,21 @@
       input.addEventListener("input", renderOperatorFromLastState);
     });
   }
+  function prepareHint(protocol, preset) {
+    if (!protocol || protocol.available !== true || !preset || preset.available !== true) {
+      return "Choose a protocol and preset that are available on this rig.";
+    }
+    var missing = protocol.runtime_fields.find(function (field) {
+      var input = runtimeFieldInputs[field.name];
+      return !input || ((field.required || input.value !== "") && !input.checkValidity());
+    });
+    if (missing) {
+      var input = runtimeFieldInputs[missing.name];
+      return input && input.value !== "" ? missing.display_name + " can only contain letters, digits, - and _." :
+        "Enter " + missing.display_name + " to prepare a session.";
+    }
+    return settingsValid() ? "" : "Correct the session settings to prepare a session.";
+  }
   var lastOperatorState = null;
   function renderOperatorFromLastState() { if (lastOperatorState) renderOperator(lastOperatorState); }
   function renderOperator(data) {
@@ -657,15 +679,16 @@
     var eta = managed ? supervisor.eta_s : session.eta_s;
     var elapsed = managed ? supervisor.elapsed_s : session.elapsed_s;
     var capabilities = supervisor.capabilities || {};
-    var hasToken = operatorToken.length > 0;
-    var canControl = data.control_enabled === true && supervisor.available === true && hasToken;
+    signedInOperator = data.control_enabled === true && data.operator ? data.operator : null;
+    var canControl = supervisor.available === true && !!signedInOperator;
     var taskControlAvailable = supervisor.control_connected === true;
     var terminal = ["IDLE", "COMPLETE", "ERROR", "ABORTED"].indexOf(supervisor.state) >= 0;
-    var unmanagedActive = observedActive && (!supervisor.available || session.id !== supervisor.session_id);
+    var unmanaged = data.unmanaged_session || null;
+    var unmanagedActive = !!unmanaged && unmanaged.blocks_launch === true;
+    var rigFree = supervisor.available === true && terminal && !unmanagedActive && supervisor.process_running !== true;
     var protocolChoice = selectedProtocol(), presetChoice = selectedPreset();
-    var prepareAllowed = canControl && terminal && !unmanagedActive && supervisor.process_running !== true &&
-      !!protocolChoice && protocolChoice.available === true && !!presetChoice && presetChoice.available === true &&
-      runtimeFieldsValid();
+    var hint = canControl && rigFree ? prepareHint(protocolChoice, presetChoice) : "";
+    var prepareAllowed = canControl && rigFree && !hint;
     $("operator-state").textContent = state || "IDLE";
     var stateNode = $("operator-state"), stateText = String(state || "IDLE").toUpperCase();
     stateNode.className = "state-pill" + (stateText.indexOf("ERROR") >= 0 || stateText.indexOf("ABORTED") >= 0 ? " state-error" :
@@ -679,14 +702,21 @@
     $("operator-eta").textContent = finiteNumber(eta) ? formatEta(eta) : "—";
     $("supervisor-connection").className = "status " + (supervisor.available ? "live" : "stale");
     $("supervisor-connection").lastElementChild.textContent = !supervisor.available ? "SUPERVISOR OFFLINE" :
-      (supervisor.process_running && !taskControlAvailable ? "SUPERVISOR ONLINE · TASK CONTROL DEGRADED" : "SUPERVISOR ONLINE");
-    $("control-token").disabled = data.control_enabled !== true;
-    $("protocol-select").disabled = !prepareAllowed || protocolChoices.length === 0;
-    $("preset-select").disabled = !prepareAllowed || !protocolChoice || !protocolChoice.presets.length;
+      (supervisor.process_running && !taskControlAvailable && supervisor.state !== "PREPARING" ?
+        "SUPERVISOR ONLINE · TASK CONTROL DEGRADED" : "SUPERVISOR ONLINE");
+    $("session-operator").textContent = text(managed ? supervisor.operator : null);
+    setHidden("sign-in-form", !!signedInOperator); setHidden("signed-in", !signedInOperator);
+    $("signed-in-name").textContent = text(signedInOperator);
+    ["operator-name", "control-token", "sign-in-button"].forEach(function (id) { $(id).disabled = data.control_enabled !== true; });
+    $("protocol-select").disabled = !rigFree || protocolChoices.length === 0;
+    $("preset-select").disabled = !rigFree || !protocolChoice || !protocolChoice.presets.length;
     $("prepare-button").disabled = !prepareAllowed;
+    $("prepare-hint").textContent = hint; setHidden("prepare-hint", !hint);
     ["start", "stop", "abort", "bait_left", "bait_right"].forEach(function (name) {
       var button = $(name.replace("_", "-") + "-button");
-      button.disabled = !canControl || !taskControlAvailable || capabilities[name] !== true;
+      // The supervisor itself can cancel a launch that does not take commands yet.
+      var reachable = taskControlAvailable || (name === "abort" && supervisor.state === "PREPARING");
+      button.disabled = !canControl || !reachable || capabilities[name] !== true;
       if (name.indexOf("bait_") === 0) button.hidden = capabilities[name] !== true;
     });
     var activeSession = ["PREPARING", "READY", "RUNNING", "FINISHING"].indexOf(supervisor.state) >= 0;
@@ -705,13 +735,17 @@
       "These values apply to a future session only. A prepared session keeps its resolved settings.";
     updateSettingsSummary();
     if (data.control_enabled !== true) $("control-help").textContent = "Browser controls are disabled until the server is configured with RIG_MONITOR_CONTROL_TOKEN.";
-    else if (!hasToken) $("control-help").textContent = "Enter the operator token configured on the monitor server to enable valid controls.";
+    else if (!signedInOperator) $("control-help").textContent = "Sign in with your name and the rig password to control the rig. Anyone can watch without signing in.";
     else if (!supervisor.available) $("control-help").textContent = "Supervisor unavailable. Task state is unknown unless telemetry is still arriving; no launch is attempted.";
+    else if (supervisor.state === "PREPARING" && supervisor.process_running) $("control-help").textContent = supervisor.launch_error ||
+      "Preparing the display, cameras and pictures. Start becomes available when the experiment is ready.";
     else if (supervisor.process_running && !taskControlAvailable) $("control-help").textContent = "Experiment process is alive but its control endpoint is unavailable. The task is left running.";
     else if (supervisor.recovery_state === "STALE") $("control-help").textContent = "Saved process identity is stale; no controls were sent to that PID.";
+    else if (supervisor.launch_error) $("control-help").textContent = supervisor.launch_error + (supervisor.engine_error_summary ? ": " + supervisor.engine_error_summary : "");
     else if (supervisor.recovery_diagnostic) $("control-help").textContent = supervisor.recovery_diagnostic;
     else if (supervisor.engine_error_summary) $("control-help").textContent = supervisor.engine_error_summary;
-    else if (unmanagedActive) $("control-help").textContent = "An active telemetry session is not registered with the supervisor. New launches are blocked.";
+    else if (unmanagedActive) $("control-help").textContent = "A session started outside this monitor is running. New launches are blocked until it ends.";
+    else if (unmanaged) $("control-help").textContent = "A session started outside this monitor was last heard from " + formatDuration(unmanaged.last_packet_age_sec) + " ago and never reported ending.";
     else if (supervisor.process_running === true && terminal) $("control-help").textContent = "The previous experiment process has not exited. New launches are blocked.";
     else $("control-help").textContent = "Commands are acknowledged by the supervisor and validated by the experiment process.";
 
@@ -742,7 +776,10 @@
       detail.textContent = description; row.appendChild(label); row.appendChild(detail); eventsNode.appendChild(row);
     });
   }
+  var protocolsLoading = false;
   function loadProtocols() {
+    if (protocolsLoading) return;
+    protocolsLoading = true;
     fetch("/api/protocols", { cache: "no-store" }).then(function (response) {
       if (!response.ok) throw new Error("protocol registry unavailable");
       return response.json();
@@ -762,9 +799,45 @@
       else if (firstAvailable) select.value = firstAvailable.protocol_id;
       select.disabled = !firstAvailable;
       renderPresets(); renderOperatorFromLastState();
-    }).catch(function () { $("protocol-select").innerHTML = "<option value=''>Supervisor unavailable</option>"; });
+    }).catch(function () { $("protocol-select").innerHTML = "<option value=''>Supervisor unavailable</option>"; })
+      .then(function () { protocolsLoading = false; });
+  }
+  function confirmCommand(command) {
+    var supervisor = lastOperatorState && lastOperatorState.supervisor || {};
+    var unmanaged = lastOperatorState && lastOperatorState.unmanaged_session;
+    if (command === "prepare" && unmanaged && !unmanaged.blocks_launch) {
+      return window.confirm("Session " + unmanaged.session_id + " was started outside this monitor. It was last heard from " +
+        formatDuration(unmanaged.last_packet_age_sec) + " ago and never reported ending.\n\n" +
+        "Check the rig first: if it is still running, both sessions would use the same hardware. Prepare a new session anyway?");
+    }
+    if (command !== "stop" && command !== "abort") return true;
+    var details = [supervisor.protocol_display_name || supervisor.protocol_id,
+      supervisor.subject_id ? "subject " + supervisor.subject_id : null,
+      supervisor.operator ? "started by " + supervisor.operator : null].filter(Boolean).join(", ");
+    var question = supervisor.state === "PREPARING" || supervisor.state === "READY" ? "Cancel this session before it starts?" :
+      command === "stop" ? "Stop this session? It finishes cleanly and cannot be resumed." :
+        "Abort this session now? It ends immediately, is marked as aborted and cannot be resumed.";
+    return window.confirm(question + (details ? "\n\n" + details : ""));
+  }
+  function signIn(event) {
+    event.preventDefault();
+    var password = $("control-token").value;
+    $("control-message").textContent = "Signing in…";
+    fetch("/api/sign-in", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ operator: $("operator-name").value, token: password }) })
+      .then(function (response) { return response.json().then(function (value) {
+        if (!response.ok) throw new Error(value.error || "sign-in failed");
+        $("control-token").value = ""; $("control-message").textContent = "";
+        poll();
+      }); })
+      .catch(function (error) { $("control-message").textContent = error.message; });
+  }
+  function signOut() {
+    fetch("/api/sign-in", { method: "DELETE" }).then(function () { $("operator-name").value = ""; poll(); })
+      .catch(function (error) { $("control-message").textContent = error.message; });
   }
   function sendControl(command) {
+    if (!confirmCommand(command)) return;
     var requestId = pendingControlIds[command];
     if (!requestId) {
       requestId = window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
@@ -782,6 +855,8 @@
       if (selectedProfile && selectedProfile.valid === true) {
         body.profile_ref = { profile_id: selectedProfile.profile_id, version: selectedProfile.version };
       }
+      var unmanaged = lastOperatorState && lastOperatorState.unmanaged_session;
+      if (unmanaged) body.ignore_silent_session = unmanaged.session_id;
     }
     var isBait = command === "bait_left" || command === "bait_right";
     if (isBait) {
@@ -791,14 +866,14 @@
     $("control-message").textContent = isBait ? "Manual bait request submitted to supervisor…" :
       "Sending " + command.replace(/_/g, " ") + "…";
     var responseStatus = null;
-    fetch("/api/control", { method: "POST", headers: { "Content-Type": "application/json", "Authorization": "Bearer " + operatorToken }, body: JSON.stringify(body) })
+    fetch("/api/control", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       .then(function (response) { responseStatus = response.status; return response.json().then(function (value) { receivedResponse = true; if (!response.ok) throw new Error(value.error || "command rejected"); return value; }); })
       .then(function (value) {
         delete pendingControlIds[command];
         if (isBait) {
           baitBusyUntil[command] = Date.now() + 1500;
           $("control-message").textContent = "Engine accepted the manual bait request. Delivery completion is not reported to this monitor.";
-        } else $("control-message").textContent = command.replace(/_/g, " ") + " acknowledged";
+        } else $("control-message").textContent = command === "prepare" ? "" : command.replace(/_/g, " ") + " acknowledged";
         poll();
       })
       .catch(function (error) {
@@ -825,8 +900,7 @@
       body.version = selectedProfile.version === undefined ? null : selectedProfile.version;
     }
     $("profile-message").textContent = action === "delete" ? "Deleting profile…" : "Saving profile…";
-    fetch("/api/profiles", { method: "POST", headers: { "Content-Type": "application/json",
-      "Authorization": "Bearer " + operatorToken }, body: JSON.stringify(body) })
+    fetch("/api/profiles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       .then(function (response) { return response.json().then(function (value) {
         if (!response.ok) throw new Error(value.error || "profile operation failed");
         return value;
@@ -845,7 +919,8 @@
       })
       .catch(function (error) { $("profile-message").textContent = error.message; });
   }
-  $("control-token").addEventListener("input", function (event) { operatorToken = event.target.value; poll(); });
+  $("sign-in-form").addEventListener("submit", signIn);
+  $("sign-out-button").addEventListener("click", signOut);
   $("protocol-select").addEventListener("change", function () { rememberSelection(); renderPresets(); renderOperatorFromLastState(); });
   $("preset-select").addEventListener("change", function () { renderSessionSettings(); rememberSelection(); renderOperatorFromLastState(); });
   $("session-profile-select").addEventListener("change", function (event) { setProfileSelection(event.target.value); });
@@ -864,7 +939,10 @@
     pollInFlight = true;
     fetch("/api/state", { cache: "no-store" })
       .then(function (response) { return response.json(); })
-      .then(function (data) { render(data); renderOperator(data); })
+      .then(function (data) {
+        render(data); renderOperator(data);
+        if (!protocolChoices.length && data.supervisor && data.supervisor.available) loadProtocols();
+      })
       .catch(function () {
         $("connection").className = "status stale";
         $("connection").lastElementChild.textContent = "STALE";

@@ -39,6 +39,13 @@ h1 { margin: 0; font-size: 1.5rem; letter-spacing: -.035em; }
 
 .card { min-width: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
 .operator-panel { margin-bottom: 10px; padding: 8px 12px; }
+.sign-in { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: .78rem; }
+.sign-in[hidden] { display: none; }
+.sign-in b { color: var(--text); }
+.sign-in input, .sign-in button { min-height: 36px; border: 1px solid #43515a; border-radius: 5px; padding: 5px 10px; background: #12191d; color: var(--text); font: inherit; }
+.sign-in input { width: 170px; }
+.sign-in button { cursor: pointer; }
+.sign-in input:disabled, .sign-in button:disabled { opacity: .48; cursor: not-allowed; }
 .launch-options > summary, .diagnostic-section > summary, .inline-details > summary { color: var(--muted); font-size: .78rem; font-weight: 650; cursor: pointer; }
 .launch-options[open] > summary, .diagnostic-section[open] > summary { margin-bottom: 8px; }
 .launch-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
@@ -81,6 +88,7 @@ h1 { margin: 0; font-size: 1.5rem; letter-spacing: -.035em; }
 .controls-row button.danger { background: #48292b; border-color: #704044; color: #ffd9d5; }
 .controls-row button:disabled, .launch-fields select:disabled, .launch-fields input:disabled { opacity: .48; cursor: not-allowed; }
 .control-help, .control-message { margin: 5px 2px 0; color: var(--muted); font-size: .7rem; overflow-wrap: anywhere; }
+.control-help.prepare-hint { color: var(--warn); font-size: .78rem; }
 .control-message { min-height: 1em; color: var(--accent); }
 
 .grid { display: grid; gap: 10px; margin-bottom: 10px; }

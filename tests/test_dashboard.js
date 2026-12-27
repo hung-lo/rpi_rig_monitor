@@ -64,7 +64,7 @@ class Element {
   setAttribute(name, value) { this.attributes[name] = String(value); if (name === "src") this.src = String(value); }
   removeAttribute(name) { delete this.attributes[name]; if (name === "src") this.src = ""; }
   addEventListener(name, callback) { (this.listeners[name] ||= []).push(callback); }
-  dispatch(name) { (this.listeners[name] || []).forEach((callback) => callback({ target: this })); }
+  dispatch(name) { (this.listeners[name] || []).forEach((callback) => callback({ target: this, preventDefault() {} })); }
 }
 
 class OptionElement extends Element {
@@ -135,7 +135,8 @@ async function createDashboard(initialState, choices = protocols, profileRespons
     element.appendChild(new Element("span"));
   });
 
-  let state = initialState;
+  let state = initialState, operator = null, confirmAnswer = true;
+  const questions = [];
   let intervalCallback = null;
   const document = {
     getElementById(id) { return getElement(id); },
@@ -146,13 +147,13 @@ async function createDashboard(initialState, choices = protocols, profileRespons
   const fetch = (url, options = {}) => {
     requests.push({ url, options });
     const payload = url === "/api/protocols" ? choices :
-      (url.indexOf("/api/profiles?") === 0 ? profileResponse : state);
+      (url.indexOf("/api/profiles?") === 0 ? profileResponse : { operator, ...state });
     return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
   };
   const storage = new Map();
   const localStorage = { getItem(key) { return storage.has(key) ? storage.get(key) : null; },
     setItem(key, value) { storage.set(key, String(value)); }, removeItem(key) { storage.delete(key); } };
-  const window = { crypto: { randomUUID: () => "test-request" }, confirm: () => true,
+  const window = { crypto: { randomUUID: () => "test-request" }, confirm(question) { questions.push(question); return confirmAnswer; },
     setInterval(callback) { intervalCallback = callback; return 1; } };
   vm.runInNewContext(source, { document, fetch, Option: OptionElement, window, localStorage,
     console, encodeURIComponent, Date });
@@ -164,6 +165,10 @@ async function createDashboard(initialState, choices = protocols, profileRespons
     setState(value) { state = value; },
     async poll() { intervalCallback(); await flush(); },
     async flush() { await flush(); },
+    async signIn() { operator = "Test User"; await this.poll(); },
+    answerConfirm(value) { confirmAnswer = value; },
+    questions,
+    controls() { return requests.filter((item) => item.url === "/api/control").map((item) => JSON.parse(item.options.body)); },
     requests,
   };
 }
@@ -302,9 +307,7 @@ test("Controls remain visible and follow runtime capabilities and terminal state
   assert.equal(app.element("stop-button").hidden, false);
   assert.equal(app.element("abort-button").hidden, false);
   assert.equal(app.element("stop-button").disabled, true);
-  app.element("control-token").value = "operator-token";
-  app.element("control-token").dispatch("input");
-  await app.flush();
+  await app.signIn();
   assert.equal(app.element("start-button").disabled, true);
   assert.equal(app.element("stop-button").disabled, false);
   assert.equal(app.element("abort-button").disabled, false);
@@ -340,9 +343,7 @@ test("Natural Images settings expose only validated image count and mark edits f
     wrapper.children.some((child) => child.id === "parameter-rule_switch_block")), false);
   assert.match(app.element("settings-future-note").textContent, /future session only/);
   assert.equal(app.element("profile-save-button").disabled, true);
-  app.element("control-token").value = "operator-token";
-  app.element("control-token").dispatch("input");
-  await app.flush();
+  await app.signIn();
   app.element("profile-name").value = "short run";
   app.element("profile-name").dispatch("input");
   assert.equal(app.element("profile-save-button").disabled, false);
@@ -381,9 +382,7 @@ test("Invalid saved profile can be corrected for a future prepare without reusin
   const profile = { profile_id: "profile-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Old profile",
     version: 3, parameters: { image_count: "invalid" }, valid: false, error: "deprecated value" };
   const app = await createDashboard(baseState(), protocols, [profile]);
-  app.element("control-token").value = "operator-token";
-  app.element("control-token").dispatch("input");
-  await app.flush();
+  await app.signIn();
   app.element("session-profile-select").value = profile.profile_id;
   app.element("session-profile-select").dispatch("change");
   assert.equal(app.element("profile-update-button").disabled, true);
@@ -413,9 +412,7 @@ test("Manual bait stays hidden unless the engine advertises it and never reports
     supervisor: { ...baseState().supervisor, session_id: sessionId, protocol_id: "external_reward",
       state: "READY", process_running: true, control_connected: true,
       capabilities: { start: true, abort: true, bait_left: true } } }));
-  supported.element("control-token").value = "operator-token";
-  supported.element("control-token").dispatch("input");
-  await supported.flush();
+  await supported.signIn();
   assert.equal(supported.element("bait-left-button").hidden, false);
   assert.equal(supported.element("bait-left-button").disabled, false);
   supported.element("bait-left-button").dispatch("click");
@@ -445,4 +442,147 @@ test("Long session and protocol strings remain text, and diagnostic details stay
   assert.match(css, /max-width:\s*1399px\) and \(min-width:\s*1000px/);
   assert.match(css, /max-width:\s*999px/);
   assert.match(css, /max-width:\s*600px/);
+});
+
+test("Signing in sends the name and password once and keeps neither on the page", async () => {
+  const app = await createDashboard(baseState());
+  assert.equal(app.element("sign-in-form").hidden, false);
+  assert.match(app.element("control-help").textContent, /Sign in/);
+  app.element("operator-name").value = "Dana";
+  app.element("control-token").value = "rig-password";
+  app.element("sign-in-form").dispatch("submit");
+  await app.flush();
+  const request = app.requests.find((item) => item.url === "/api/sign-in");
+  assert.deepEqual(JSON.parse(request.options.body), { operator: "Dana", token: "rig-password" });
+  assert.equal(app.element("control-token").value, "");
+  await app.signIn();
+  assert.equal(app.element("sign-in-form").hidden, true);
+  assert.equal(app.element("signed-in").hidden, false);
+  assert.equal(app.element("signed-in-name").textContent, "Test User");
+  assert.equal(app.requests.some((item) => item.options.headers && item.options.headers.Authorization), false);
+});
+
+test("Protocol menus open before a mouse ID is entered, and the page says what Prepare still needs", async () => {
+  const choices = protocols.map((protocol) => ({ ...protocol, runtime_fields: [{ name: "subject_id",
+    display_name: "Subject / Mouse ID", required: true, type: "subject_id" }] }));
+  const app = await createDashboard(baseState(), choices);
+  assert.equal(app.element("protocol-select").disabled, false);
+  assert.equal(app.element("prepare-hint").hidden, true);
+  await app.signIn();
+  assert.equal(app.element("protocol-select").disabled, false);
+  assert.equal(app.element("preset-select").disabled, false);
+  assert.equal(app.element("prepare-button").disabled, true);
+  assert.equal(app.element("prepare-hint").textContent, "Enter Subject / Mouse ID to prepare a session.");
+  const subject = app.element("runtime-fields").children.find((child) => child.id === "runtime-subject_id");
+  subject.value = "../mouse";
+  subject.dispatch("input");
+  assert.match(app.element("prepare-hint").textContent, /can only contain/);
+  subject.value = "mouse_7";
+  subject.dispatch("input");
+  assert.equal(app.element("prepare-hint").hidden, true);
+  assert.equal(app.element("prepare-button").disabled, false);
+});
+
+test("Stop and Abort ask first, name the session's owner, and do nothing when declined", async () => {
+  const sessionId = "confirm-1";
+  const running = baseState({ protocol: "natural_images", session_id: sessionId,
+    supervisor: { ...baseState().supervisor, session_id: sessionId, protocol_id: "natural_images",
+      protocol_display_name: "Natural Images", subject_id: "mouse_7", operator: "Dana", state: "RUNNING",
+      process_running: true, control_connected: true, capabilities: { stop: true, abort: true } } });
+  const app = await createDashboard(running);
+  await app.signIn();
+  assert.equal(app.element("session-operator").textContent, "Dana");
+  app.answerConfirm(false);
+  app.element("abort-button").dispatch("click");
+  app.element("stop-button").dispatch("click");
+  await app.flush();
+  assert.equal(app.questions.length, 2);
+  assert.match(app.questions[0], /Abort this session now[^]*Natural Images, subject mouse_7, started by Dana/);
+  assert.match(app.questions[1], /Stop this session/);
+  assert.deepEqual(app.controls(), []);
+  app.answerConfirm(true);
+  app.element("abort-button").dispatch("click");
+  await app.flush();
+  assert.deepEqual(app.controls(), [{ command: "abort", request_id: "test-request" }]);
+});
+
+test("A launch that takes no commands yet can still be cancelled", async () => {
+  const app = await createDashboard(baseState({ supervisor: { ...baseState().supervisor, session_id: "slow-1",
+    protocol_id: "natural_images", state: "PREPARING", process_running: true, control_connected: false,
+    capabilities: { abort: true } } }));
+  await app.signIn();
+  assert.match(app.element("control-help").textContent, /^Preparing/);
+  assert.equal(app.element("supervisor-connection").lastElementChild.textContent, "SUPERVISOR ONLINE");
+  assert.equal(app.element("protocol-select").disabled, true);
+  assert.equal(app.element("start-button").disabled, true);
+  assert.equal(app.element("abort-button").disabled, false);
+  app.setState(baseState({ supervisor: { ...baseState().supervisor, session_id: "slow-1", state: "ERROR",
+    launch_error: "experiment exited during preparation: camera 2 is not connected" } }));
+  await app.poll();
+  assert.match(app.element("control-help").textContent, /camera 2 is not connected/);
+});
+
+test("A session started elsewhere blocks launches while it reports, and needs a decision once silent", async () => {
+  const outside = (age, blocks) => baseState({ session_id: "outside-1", protocol: "natural-images",
+    rig: { session: { id: "outside-1", protocol: "natural-images", state: "RUNNING" }, hardware: {}, integrity: {}, protocol: {} },
+    unmanaged_session: { session_id: "outside-1", last_packet_age_sec: age, blocks_launch: blocks } });
+  const app = await createDashboard(outside(2, true));
+  await app.signIn();
+  assert.equal(app.element("prepare-button").disabled, true);
+  assert.match(app.element("control-help").textContent, /blocked until it ends/);
+  app.setState(outside(3600, false));
+  await app.poll();
+  assert.equal(app.element("prepare-button").disabled, false);
+  app.answerConfirm(false);
+  app.element("prepare-button").dispatch("click");
+  await app.flush();
+  assert.match(app.questions[0], /last heard from 60 min ago/);
+  assert.deepEqual(app.controls(), []);
+  app.answerConfirm(true);
+  app.element("prepare-button").dispatch("click");
+  await app.flush();
+  assert.equal(app.controls()[0].ignore_silent_session, "outside-1");
+});
+
+test("Reversal readiness waits for a full session, as in the suite's own summary", async () => {
+  const session = (plus, plusLicked, minus, minusLicked, state) => baseState({
+    protocol: "reward-conditioning", protocol_version: "exposure_reward_partial_reversal_v1", session_id: "r-1",
+    task_r_plus_cue_trials_completed_session: plus, task_r_plus_cue_anticipatory_lick_trials_session: plusLicked,
+    task_r_minus_cue_trials_completed_session: minus, task_r_minus_cue_anticipatory_lick_trials_session: minusLicked,
+    rig: { session: { state: state || "RUNNING" } }, connected: true, telemetry_freshness: "FRESH" });
+  const app = await createDashboard(session(2, 2, 2, 0));
+  const readiness = async (...values) => {
+    app.setState(session(...values));
+    await app.poll();
+    return app.element("reversal-readiness").textContent;
+  };
+  assert.equal(app.element("reversal-readiness").textContent, "AFTER 500 TRIALS");
+  assert.equal(await readiness(0, 0, 3, 0), "AFTER 500 TRIALS");
+  assert.equal(await readiness(250, 250, 249, 0), "AFTER 500 TRIALS");
+  assert.equal(await readiness(250, 200, 250, 0), "READY CANDIDATE");
+  assert.equal(await readiness(250, 199, 250, 0), "NOT YET");
+  assert.equal(await readiness(250, 250, 250, 125), "CHECK DISCRIMINATION");
+  assert.equal(await readiness(250, 200, 250, 0, "COMPLETE"), "READY CANDIDATE");
+  for (const ended of ["COMPLETE", "ABORTED", "ERROR"]) {
+    assert.equal(await readiness(200, 200, 200, 0, ended), "NOT ASSESSED");
+  }
+  // A lost packet leaves the counts unknown, so there is nothing to judge.
+  assert.equal(await readiness(null, null, null, null), "—");
+});
+
+test("The suite's own protocol names open the matching panels", async () => {
+  const app = await createDashboard(baseState({ protocol: "spout-training", session_id: "s-1", phase: "TRAINING",
+    training_reward_index: 3, maximum_training_rewards: 60, connected: true, telemetry_freshness: "FRESH" }));
+  assert.equal(app.element("spout-session-view").hidden, false);
+  assert.equal(app.element("spout-reward-progress").textContent, "3 / 60");
+  app.setState(baseState({ protocol: "reward-conditioning", protocol_version: "exposure_reward_partial_reversal_v1",
+    session_id: "r-1", trial: 4, total_trials: 200, image: "natimg_center_0007.png", stimulus_is_last_trial: true,
+    task_r_plus_cue_trials_completed_session: null, task_r_plus_cue_anticipatory_lick_trials_session: null,
+    connected: true, telemetry_freshness: "FRESH", last_packet_age_sec: 6 }));
+  await app.poll();
+  assert.equal(app.element("partial-reversal-behavior-view").hidden, false);
+  assert.equal(app.element("trial").textContent, "4 / 200");
+  assert.equal(app.element("stimulus-title").textContent, "STIMULUS OF THE LAST FINISHED TRIAL");
+  assert.equal(app.element("r-plus-anticipatory-rate").textContent, "—");
+  assert.equal(app.element("telemetry-age").textContent, "6 s ago");
 });

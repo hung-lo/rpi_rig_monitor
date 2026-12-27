@@ -5,6 +5,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 import zlib
@@ -472,6 +473,80 @@ class WebTests(unittest.TestCase):
                                headers={"Authorization": "Bearer secret"})
         self.assertEqual(response.status_code, 409)
         self.assertNotIn("control", [call["command"] for call in supervisor.calls])
+
+    def test_silent_unmanaged_session_needs_a_decision_instead_of_blocking_forever(self):
+        state = MonitorState()
+        supervisor = FakeSupervisor()
+        client = create_app(state, supervisor=supervisor, control_token="secret").test_client()
+        headers = {"Authorization": "Bearer secret"}
+        body = {"command": "prepare", "protocol_id": "fake", "preset_id": "standard", "fields": {},
+                "request_id": "after-crash"}
+        packet = {"type": "state", "session_id": "external", "protocol": "natural-images", "lifecycle": "RUNNING"}
+
+        state.update(packet, received_at=time.monotonic() - 10)
+        self.assertTrue(client.get("/api/state").get_json()["unmanaged_session"]["blocks_launch"])
+        confirmed = dict(body, ignore_silent_session="external")
+        self.assertEqual(client.post("/api/control", json=confirmed, headers=headers).status_code, 409)
+
+        state.update(packet, received_at=time.monotonic() - 3600)
+        self.assertFalse(client.get("/api/state").get_json()["unmanaged_session"]["blocks_launch"])
+        refused = client.post("/api/control", json=body, headers=headers)
+        self.assertEqual(refused.status_code, 409)
+        self.assertIn("confirm that it has stopped", refused.get_json()["error"])
+        other = dict(body, ignore_silent_session="another-session")
+        self.assertEqual(client.post("/api/control", json=other, headers=headers).status_code, 409)
+        self.assertEqual(client.post("/api/control", json=confirmed, headers=headers).status_code, 200)
+        self.assertNotIn("ignore_silent_session", supervisor.calls[-1])
+
+        # Sessions this supervisor launched earlier are not strangers.
+        supervisor.status["session_history"] = [{"session_id": "external"}]
+        self.assertIsNone(client.get("/api/state").get_json()["unmanaged_session"])
+
+    def test_sign_in_lasts_across_reloads_and_names_the_operator(self):
+        supervisor = FakeSupervisor()
+        app = create_app(MonitorState(), supervisor=supervisor, control_token="secret")
+        client = app.test_client()
+        body = {"command": "prepare", "protocol_id": "fake", "preset_id": "standard", "fields": {},
+                "request_id": "signed-in-prepare"}
+        self.assertIsNone(client.get("/api/state").get_json()["operator"])
+        for supplied, status in (({"operator": "Dana", "token": "wrong"}, 401), ({"token": "secret"}, 400),
+                                 ({"operator": "a\nb", "token": "secret"}, 400), ([], 400)):
+            self.assertEqual(client.post("/api/sign-in", json=supplied).status_code, status)
+        self.assertEqual(client.post("/api/control", json=body).status_code, 401)
+
+        response = client.post("/api/sign-in", json={"operator": " Dana ", "token": "secret"})
+        self.assertEqual(response.status_code, 200)
+        cookie = response.headers["Set-Cookie"]
+        for expected in ("HttpOnly", "SameSite=Strict", "Expires="):
+            self.assertIn(expected, cookie)
+        self.assertNotIn("secret", cookie)
+        self.assertEqual(client.get("/api/state").get_json()["operator"], "Dana")
+        self.assertEqual(client.post("/api/control", json=body).status_code, 200)
+        self.assertEqual(supervisor.calls[-1]["operator"], "Dana")
+        self.assertEqual(client.post("/api/control", json=dict(body, operator="Someone else")).status_code, 400)
+
+        # Another page cannot use the sign-in, and a cookie from an old password is worthless.
+        self.assertEqual(client.post("/api/control", json=body,
+                                     headers={"Origin": "http://other.example"}).status_code, 401)
+        self.assertEqual(client.post("/api/control", json=body,
+                                     headers={"Origin": "http://localhost"}).status_code, 200)
+        restarted = create_app(MonitorState(), supervisor=supervisor, control_token="secret").test_client()
+        changed = create_app(MonitorState(), supervisor=supervisor, control_token="new").test_client()
+        value = client.get_cookie("rig_monitor").value
+        for other, expected in ((restarted, "Dana"), (changed, None)):
+            other.set_cookie("rig_monitor", value)
+            self.assertEqual(other.get("/api/state").get_json()["operator"], expected)
+
+        client.delete("/api/sign-in")
+        self.assertIsNone(client.get("/api/state").get_json()["operator"])
+        self.assertEqual(client.post("/api/control", json=body).status_code, 401)
+
+    def test_sign_in_without_a_configured_password_stays_disabled(self):
+        client = create_app(MonitorState(), supervisor=FakeSupervisor()).test_client()
+        self.assertEqual(client.post("/api/sign-in", json={"operator": "Dana", "token": ""}).status_code, 503)
+        self.assertEqual(client.delete("/api/sign-in").status_code, 200)
+        self.assertFalse(client.get("/api/state").get_json()["control_enabled"])
+        self.assertEqual(client.get("/").headers["X-Frame-Options"], "DENY")
 
     def test_stale_active_telemetry_for_managed_session_does_not_block_next_prepare(self):
         state = MonitorState()
