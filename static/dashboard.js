@@ -20,6 +20,19 @@
         (!data.session_id || supervisor.session_id === data.session_id)) return String(supervisor.state).toUpperCase();
     return String(rigSession.state || "").toUpperCase();
   }
+  // The session in the page's header. The supervisor's own session comes first. One started elsewhere is
+  // shown when the supervisor runs nothing, and stays after it ends, unless a failed launch needs a look.
+  // Until a new session sends its first packet, the last telemetry is still that of the session before
+  // it: its numbers belong to another mouse.
+  function shownSession(data) {
+    var supervisor = data.supervisor || {}, observed = data.rig && data.rig.session || {};
+    var startedElsewhere = !!observed.id && observed.id !== supervisor.session_id &&
+      !(supervisor.session_history || []).some(function (item) { return item.session_id === observed.id; });
+    var managed = !!(supervisor.available && supervisor.session_id && (isActive(supervisor.state) ||
+      !data.unmanaged_session && (!startedElsewhere || supervisor.state === "ERROR")));
+    return { managed: managed, observed: observed, source: managed ? supervisor : observed,
+      telemetryIsOlder: managed && !!data.session_id && data.session_id !== supervisor.session_id };
+  }
   function formatFraction(numerator, denominator) {
     if (!finiteNumber(numerator) || !finiteNumber(denominator)) return "—";
     if (denominator === 0) return "0 / 0 (—)";
@@ -31,6 +44,23 @@
     return approximate ? "~" + formatted : formatted;
   }
   function setHidden(id, hidden) { $(id).hidden = hidden; }
+  function isTerminal(state) { return ["COMPLETE", "ERROR", "ABORTED"].indexOf(state) >= 0; }
+  function isActive(state) { return ["PREPARING", "READY", "RUNNING", "FINISHING"].indexOf(state) >= 0; }
+  // A large share with its counts below; a count that is not known stays a dash.
+  function renderRate(id, numerator, denominator, unit) {
+    var known = finiteNumber(numerator) && finiteNumber(denominator), rate = known && denominator > 0;
+    $(id).textContent = rate ? Math.round(100 * numerator / denominator) + "%" : "—";
+    $(id + "-detail").textContent = !known ? "Not known" : denominator === 0 ? "No " + unit + " yet" : numerator + " of " + denominator + " " + unit;
+    $(id + "-meter").value = rate ? numerator / denominator : 0;
+    setHidden(id + "-meter", !rate);
+  }
+  // Facts that a protocol does not report are left out instead of shown as a dash.
+  function renderFact(id, holder, value) { $(id).textContent = value; if (holder) holder.hidden = value === "—"; }
+  function renderRow(id, value) { renderFact(id, $(id).parentNode, value); }
+  function roleLabel(role) {
+    var parts = /^(high|medium|low)_([RU])_to_([RU])(?:_([0-9]+))?$/.exec(String(role || ""));
+    return parts ? parts[1] + " " + parts[2] + "→" + parts[3] + (parts[4] ? " #" + Number(parts[4]) : "") : text(role);
+  }
   function formatInteger(value) { return finiteNumber(value) ? String(value) : "—"; }
   function formatSeconds(value) { return finiteNumber(value) ? String(Number(value.toFixed(1))) + " s" : "—"; }
   function formatDuration(seconds) {
@@ -38,14 +68,6 @@
     return seconds < 5400 ? Math.round(seconds / 60) + " min" : Number((seconds / 3600).toFixed(1)) + " h";
   }
   function formatAge(value) { return finiteNumber(value) ? String(Number(value.toFixed(2))) + " s ago" : "—"; }
-  function formatSpoutFraction(numerator, denominator) {
-    if (!finiteNumber(numerator) || !finiteNumber(denominator) || denominator === 0) return "—";
-    return formatFraction(numerator, denominator);
-  }
-  function spoutRewardProgress(data) {
-    if (finiteNumber(data.maximum_training_rewards)) return (finiteNumber(data.training_reward_index) ? data.training_reward_index : "—") + " / " + data.maximum_training_rewards;
-    return formatInteger(data.training_reward_index);
-  }
   var requestedImage = null;
   var requestedNaturalImage = null;
   var SVG_NS = "http://www.w3.org/2000/svg";
@@ -58,11 +80,10 @@
   function renderLickTimeline(trial) {
     var svg = $("lick-timeline"), minTime = -0.5, maxTime = 4.0, stimulusOffset = 1.5, left = 30, right = 570, baseline = 138;
     clear(svg);
+    var lickTimes = trial && Array.isArray(trial.lick_times_sec) ? trial.lick_times_sec : null;
+    setHidden("lick-timeline-section", !lickTimes);
+    if (!lickTimes) return;
     function xFor(time) { return left + ((time - minTime) / (maxTime - minTime)) * (right - left); }
-    if (!trial) {
-      svg.appendChild(svgElement("text", { x: 300, y: 125, "text-anchor": "middle", "class": "timeline-message" }, "No completed trial received"));
-      return;
-    }
     // This is protocol-intended epoch timing for operator feedback, not photodiode measurement.
     svg.appendChild(svgElement("path", { d: "M " + left + " 49 H " + xFor(0) + " V 30 H " + xFor(stimulusOffset) + " V 49 H " + right, "class": "stimulus-epoch" }));
     svg.appendChild(svgElement("text", { x: (xFor(0) + xFor(stimulusOffset)) / 2, y: 20, "text-anchor": "middle", "class": "timeline-message" }, "VISUAL STIMULUS"));
@@ -74,17 +95,12 @@
       svg.appendChild(svgElement("line", { x1: x, y1: baseline - 5, x2: x, y2: baseline + 5, "class": "axis-tick" }));
       svg.appendChild(svgElement("text", { x: x, y: 181, "text-anchor": "middle" }, label[1]));
     });
-    var lickTimes = Array.isArray(trial.lick_times_sec) ? trial.lick_times_sec : null;
-    if (lickTimes) {
-      var numericLicks = lickTimes.filter(function (value) { return typeof value === "number" && isFinite(value); });
-      var validLicks = numericLicks.filter(function (value) { return value >= minTime && value <= maxTime; });
-      validLicks.forEach(function (value) { var x = xFor(value); svg.appendChild(svgElement("line", { x1: x, y1: baseline - 18, x2: x, y2: baseline + 18, "class": "lick-tick" })); });
-      if (!validLicks.length) {
-        var message = lickTimes.length === 0 ? "No licks" : (numericLicks.length ? "No licks in displayed window" : "Lick timing unavailable");
+    var numericLicks = lickTimes.filter(function (value) { return typeof value === "number" && isFinite(value); });
+    var validLicks = numericLicks.filter(function (value) { return value >= minTime && value <= maxTime; });
+    validLicks.forEach(function (value) { var x = xFor(value); svg.appendChild(svgElement("line", { x1: x, y1: baseline - 18, x2: x, y2: baseline + 18, "class": "lick-tick" })); });
+    if (!validLicks.length) {
+      var message = lickTimes.length === 0 ? "No licks" : (numericLicks.length ? "No licks in displayed window" : "Lick timing unavailable");
       svg.appendChild(svgElement("text", { x: 300, y: 130, "text-anchor": "middle", "class": "timeline-message" }, message));
-      }
-    } else {
-      svg.appendChild(svgElement("text", { x: 300, y: 130, "text-anchor": "middle", "class": "timeline-message" }, "Lick timing unavailable"));
     }
     var stimX = xFor(0);
     svg.appendChild(svgElement("line", { x1: stimX, y1: 78, x2: stimX, y2: 161, "class": "stim-marker" }));
@@ -123,39 +139,29 @@
     image.src = "/api/stimulus-image/" + encodeURIComponent(sessionId) + "/" + encodeURIComponent(filename);
   }
   function renderNaturalStimulus(data, isNatural) {
-    setHidden("natural-stimulus-details", !isNatural);
     if (!isNatural) { requestedNaturalImage = null; return; }
     var current = data.stimulus_state;
-    var sessionState = lifecycleState(data);
-    var terminal = ["COMPLETE", "ERROR", "ABORTED"].indexOf(sessionState) >= 0;
+    var terminal = isTerminal(lifecycleState(data));
     var fresh = data.telemetry_freshness === "FRESH";
-    var age = finiteNumber(data.last_packet_age_sec) ? " · " + formatSeconds(data.last_packet_age_sec) + " ago" : "";
-    $("stimulus-freshness").textContent = terminal ? "SESSION ENDED" :
-      (fresh ? "FRESH" + age : (data.telemetry_freshness === "NONE" ? "UNKNOWN · no telemetry" : "STALE / UNKNOWN"));
     if (terminal) {
       $("image").textContent = "—"; $("stimulus-role").textContent = "Session ended";
-      $("stimulus-filename").textContent = "—"; $("stimulus-sequence").textContent = "—";
       clearNaturalPreview("Session ended", "gray");
       return;
     }
     if (!fresh) {
       $("image").textContent = "—"; $("stimulus-role").textContent = "UNKNOWN";
-      $("stimulus-filename").textContent = "—"; $("stimulus-sequence").textContent = "—";
       clearNaturalPreview("STALE / UNKNOWN", "stale");
       return;
     }
     if (!current || typeof current !== "object") {
       $("image").textContent = "—"; $("stimulus-role").textContent = "Unavailable";
-      $("stimulus-filename").textContent = "—"; $("stimulus-sequence").textContent = "—";
       clearNaturalPreview("Image assets unavailable", "gray");
       return;
     }
-    var phase = text(current.phase), sequence = current.sequence_index;
+    var phase = text(current.phase);
     $("stimulus-role").textContent = phase;
-    $("stimulus-sequence").textContent = sequence == null ? "—" : "Trial " + sequence;
     if (current.stimulus_kind === "gray") {
       $("image").textContent = "Gray";
-      $("stimulus-filename").textContent = "—";
       clearNaturalPreview("Gray interval · " + phase, "gray");
       return;
     }
@@ -163,26 +169,30 @@
     if (current.stimulus_kind !== "natural_image" || typeof filename !== "string" ||
         !/^natimg_center_[0-9]{4}\.png$/.test(filename) || Number(filename.slice(14, 18)) >= 2800 ||
         !data.session_id) {
-      $("image").textContent = "—"; $("stimulus-filename").textContent = "—";
+      $("image").textContent = "—";
       clearNaturalPreview("Image preview unavailable", "gray");
       return;
     }
     $("image").textContent = text(current.image_id);
-    $("stimulus-filename").textContent = filename;
     $("preview-image").parentNode.classList.remove("gray", "stale");
     setNaturalPreview(data.session_id, filename);
   }
   function renderLickActivity(data) {
     var licks = data.lick_state, fresh = data.telemetry_freshness === "FRESH";
-    var sessionState = lifecycleState(data);
-    var ended = ["COMPLETE", "ERROR", "ABORTED"].indexOf(sessionState) >= 0;
+    var ended = isTerminal(lifecycleState(data));
     var channels = licks && licks.channels;
     var hasChannels = channels && (channels.left || channels.right);
     var aggregate = $("lick-aggregate-summary");
     var hasAggregate = data.lick_aggregate_available === true;
+    var inUse = ["left", "right"].some(function (name) {
+      var status = channels && channels[name] && channels[name].status;
+      return channels && channels[name] && status !== "not_requested" && status !== "not_configured";
+    });
+    setHidden("lick-card", !inUse && !(hasAggregate && !hasChannels));
+    setHidden("natural-lick-feedback", !inUse);
     if (hasAggregate && !hasChannels) {
       aggregate.hidden = false;
-      aggregate.textContent = "Aggregate only · last 2 s: " + formatInteger(data.recent_lick_count_2s) +
+      aggregate.textContent = "Both spouts together · last 2 s: " + formatInteger(data.recent_lick_count_2s) +
         (!fresh ? " (stale)" : "") + " · session total: " + formatInteger(data.total_lick_onset_count_session) +
         (!fresh ? " (stale)" : "");
     } else {
@@ -223,33 +233,25 @@
     });
   }
   function rewardLabel(trial) {
-    if (trial.reward_omission === true) return "OMITTED";
-    if (trial.reward_delivered === true) return "DELIVERED";
-    if (trial.reward_eligible === false) return "NO REWARD";
-    if (trial.reward_scheduled === false) return "NO REWARD";
-    return "UNKNOWN";
+    if (trial.reward_omission === true) return "Left out";
+    if (trial.reward_delivered === true) return "Given";
+    if (trial.reward_eligible === false) return "None";
+    if (trial.reward_scheduled === false) return "None";
+    return "Unknown";
   }
   function rewardContactLabel(trial) {
-    if (trial.reward_contacted === true) return "YES";
-    if (trial.reward_contacted === false && trial.reward_delivered === true) return "NO";
+    if (trial.reward_contacted === true) return "Yes";
+    if (trial.reward_contacted === false && trial.reward_delivered === true) return "No";
     if (trial.reward_delivered === false || trial.reward_omission === true || trial.reward_scheduled === false) return "N/A";
-    return "UNKNOWN";
+    return "Unknown";
   }
   function renderRewardBehavior(data) {
-    var hasSession = data.session_id !== null && data.session_id !== undefined && data.session_id !== "";
-    if (!hasSession) {
-      $("reward-contact-rate").textContent = "—";
-      $("rewarded-cue-anticipatory-rate").textContent = "—";
-      $("unrewarded-cue-anticipatory-rate").textContent = "—";
-      $("low-prob-cue-anticipatory-rate").textContent = "—";
-    } else {
-      $("reward-contact-rate").textContent = formatFraction(data.task_reward_trains_contacted_session, data.task_reward_trains_verified_session);
-      $("rewarded-cue-anticipatory-rate").textContent = formatFraction(data.task_rewarded_high_cue_anticipatory_lick_trials_session, data.task_rewarded_high_cue_trials_completed_session);
-      $("unrewarded-cue-anticipatory-rate").textContent = formatFraction(data.task_unrewarded_high_cue_anticipatory_lick_trials_session, data.task_unrewarded_high_cue_trials_completed_session);
-      $("low-prob-cue-anticipatory-rate").textContent = formatFraction(data.task_low_probability_cue_anticipatory_lick_trials_session, data.task_low_probability_cue_trials_completed_session);
-    }
+    renderRate("reward-contact-rate", data.task_reward_trains_contacted_session, data.task_reward_trains_verified_session, "rewards");
+    renderRate("rewarded-cue-anticipatory-rate", data.task_rewarded_high_cue_anticipatory_lick_trials_session, data.task_rewarded_high_cue_trials_completed_session, "trials");
+    renderRate("unrewarded-cue-anticipatory-rate", data.task_unrewarded_high_cue_anticipatory_lick_trials_session, data.task_unrewarded_high_cue_trials_completed_session, "trials");
+    renderRow("low-prob-cue-anticipatory-rate", protocolFraction(data.task_low_probability_cue_anticipatory_lick_trials_session, data.task_low_probability_cue_trials_completed_session));
     $("water-delivered").textContent = formatWater(data.task_water_delivered_ul_session, false);
-    $("water-likely-consumed").textContent = formatWater(data.task_water_likely_consumed_ul_session, true);
+    renderRow("water-likely-consumed", formatWater(data.task_water_likely_consumed_ul_session, true));
     $("reward-volume").textContent = formatWater(data.reward_volume_ul_per_train, false);
   }
   function protocolFraction(numerator, denominator) {
@@ -263,15 +265,15 @@
   function renderPartialReversalBehavior(data) {
     var plusRate = protocolRate(data.task_r_plus_cue_anticipatory_lick_trials_session, data.task_r_plus_cue_trials_completed_session);
     var minusRate = protocolRate(data.task_r_minus_cue_anticipatory_lick_trials_session, data.task_r_minus_cue_trials_completed_session);
-    $("new-reward-contact-rate").textContent = formatFraction(data.task_reward_trains_contacted_session, data.task_reward_trains_verified_session);
-    $("r-plus-anticipatory-rate").textContent = protocolFraction(data.task_r_plus_cue_anticipatory_lick_trials_session, data.task_r_plus_cue_trials_completed_session);
-    $("r-minus-anticipatory-rate").textContent = protocolFraction(data.task_r_minus_cue_anticipatory_lick_trials_session, data.task_r_minus_cue_trials_completed_session);
+    renderRow("new-reward-contact-rate", protocolFraction(data.task_reward_trains_contacted_session, data.task_reward_trains_verified_session));
+    renderRate("r-plus-anticipatory-rate", data.task_r_plus_cue_anticipatory_lick_trials_session, data.task_r_plus_cue_trials_completed_session, "trials");
+    renderRate("r-minus-anticipatory-rate", data.task_r_minus_cue_anticipatory_lick_trials_session, data.task_r_minus_cue_trials_completed_session, "trials");
     $("r-discrimination").textContent = plusRate === null || minusRate === null ? "—" : (plusRate >= minusRate ? "+" : "") + Math.round((plusRate - minusRate) * 100) + " pp";
-    $("r-plus-omission-rate").textContent = protocolFraction(data.task_r_plus_omission_anticipatory_lick_trials_session, data.task_r_plus_omission_trials_completed_session);
+    renderRow("r-plus-omission-rate", protocolFraction(data.task_r_plus_omission_anticipatory_lick_trials_session, data.task_r_plus_omission_trials_completed_session));
     var readiness = "—";
     var plusTrials = data.task_r_plus_cue_trials_completed_session, minusTrials = data.task_r_minus_cue_trials_completed_session;
     if (finiteNumber(plusTrials) && finiteNumber(minusTrials) && plusTrials + minusTrials < FULL_SESSION_TRIALS) {
-      readiness = ["COMPLETE", "ERROR", "ABORTED"].indexOf(lifecycleState(data)) >= 0 ? "NOT ASSESSED" : "AFTER " + FULL_SESSION_TRIALS + " TRIALS";
+      readiness = isTerminal(lifecycleState(data)) ? "NOT ASSESSED" : "AFTER " + FULL_SESSION_TRIALS + " TRIALS";
     } else if (plusRate !== null && finiteNumber(minusTrials)) {
       readiness = plusRate < 0.8 ? "NOT YET" : (minusRate !== null && (minusRate >= 0.5 || plusRate - minusRate < 0.2) ? "CHECK DISCRIMINATION" : "READY CANDIDATE");
     }
@@ -282,21 +284,22 @@
     $("medium-r-minus-rate").textContent = protocolFraction(data.task_medium_r_minus_cue_anticipatory_lick_trials_session, data.task_medium_r_minus_cue_trials_completed_session);
     $("low-r-minus-rate").textContent = protocolFraction(data.task_low_r_minus_cue_anticipatory_lick_trials_session, data.task_low_r_minus_cue_trials_completed_session);
     $("new-water-delivered").textContent = formatWater(data.task_water_delivered_ul_session, false);
+    $("new-bait-water").textContent = formatWater(data.bait_water_ul_session, false);
     $("new-total-water").textContent = formatWater(data.total_water_ul_session, false);
-    $("new-water-likely-consumed").textContent = formatWater(data.task_water_likely_consumed_ul_session, true);
-    $("new-reward-volume").textContent = formatWater(data.reward_volume_ul_per_train, false);
+    renderRow("new-water-likely-consumed", formatWater(data.task_water_likely_consumed_ul_session, true));
+    renderRow("new-reward-volume", formatWater(data.reward_volume_ul_per_train, false));
   }
-  function renderSpoutBehavior(data, isBaitView) {
+  function renderSpoutBehavior(data) {
     var fresh = data.telemetry_freshness === "FRESH";
-    var sessionState = lifecycleState(data);
-    var ended = ["COMPLETE", "ERROR", "ABORTED"].indexOf(sessionState) >= 0;
-    $("spout-phase").textContent = text(data.phase);
-    $("spout-reward-progress").textContent = spoutRewardProgress(data);
-    $("spout-next-reward").textContent = isBaitView || data.phase === "COMPLETE" ? "—" : formatSeconds(data.next_reward_in_sec);
-    var retrievalDenominator = data.completed_training_reward_count;
-    $("spout-retrieval-rate").textContent = formatSpoutFraction(data.retrieval_success_count_session, retrievalDenominator);
-    var recentDenominator = finiteNumber(data.criterion_window_rewards) ? data.criterion_window_rewards : 20;
-    $("spout-recent20").textContent = data.criterion_evaluable ? formatSpoutFraction(data.recent_20_success_count, recentDenominator) : "Not yet evaluable";
+    var ended = isTerminal(lifecycleState(data));
+    renderRate("spout-retrieval-rate", data.retrieval_success_count_session, data.completed_training_reward_count, "rewards");
+    var windowRewards = finiteNumber(data.criterion_window_rewards) ? data.criterion_window_rewards : 20;
+    $("spout-recent20-title").textContent = "Last " + windowRewards + " rewards";
+    if (data.criterion_evaluable) renderRate("spout-recent20", data.recent_20_success_count, windowRewards, "collected");
+    else {
+      $("spout-recent20").textContent = "—"; setHidden("spout-recent20-meter", true);
+      $("spout-recent20-detail").textContent = "Known after " + windowRewards + " rewards";
+    }
     var criterion = data.training_passed === true ? "PASS" : (!data.criterion_evaluable ? "NOT YET" : data.phase === "COMPLETE" ? "NOT REACHED" : "NOT YET");
     $("spout-criterion").textContent = criterion;
     setHidden("spout-pass-reward-row", !(data.training_passed === true && finiteNumber(data.training_pass_reward_index)));
@@ -304,59 +307,45 @@
     $("spout-training-water").textContent = formatWater(data.task_water_delivered_ul_session, false);
     $("spout-bait-water").textContent = formatWater(data.bait_water_ul_session, false);
     $("spout-total-water").textContent = formatWater(data.total_water_ul_session, false);
-    $("spout-reward-volume").textContent = formatWater(data.reward_volume_ul, false);
-    $("spout-total-licks").textContent = data.lick_aggregate_available === true ?
-      formatInteger(data.total_lick_onset_count_session) + (!fresh ? " (stale)" : "") : "—";
-    var baitDenominator = data.completed_bait_reward_count;
+    renderRow("spout-reward-volume", formatWater(data.reward_volume_ul, false));
     $("spout-bait-drops").textContent = finiteNumber(data.bait_total) ? formatInteger(data.completed_bait_reward_count) + " / " + data.bait_total : formatInteger(data.completed_bait_reward_count);
-    $("spout-bait-contact").textContent = formatSpoutFraction(data.bait_contacted_count_session, baitDenominator);
+    renderRate("spout-bait-contact", data.bait_contacted_count_session, data.completed_bait_reward_count, "drops");
     $("spout-manual-bait-water").textContent = formatWater(data.bait_water_ul_session, false);
     var hasLicks = data.lick_aggregate_available === true;
+    setHidden("spout-lick-tile", !hasLicks);
     $("spout-recent-licks").textContent = hasLicks ? formatInteger(data.recent_lick_count_2s) + (!fresh ? " (stale)" : "") : "—";
     var lastLickAge = formatAge(data.last_lick_age_sec);
     $("spout-last-lick").textContent = hasLicks ? lastLickAge + (!fresh && finiteNumber(data.last_lick_age_sec) ? " (stale)" : "") : "—";
     var licking = fresh && !ended && data.licking_active === true;
     $("spout-lick-status").textContent = !hasLicks ? "Not available" : ended ? "Session ended" : !fresh ? "STALE" : licking ? "LICKING" : "quiet";
     $("spout-lick-status").className = licking ? "licking" : "quiet";
-    $("spout-training-status").textContent = data.manual_start_requested === true ? "Starting after bait cycle" : data.phase === "MANUAL_START_DELAY" ? "Starting" : "Waiting for operator";
+    var lastBait = data.last_bait_contacted === true ? "Last one contacted" : data.last_bait_contacted === false ? "Last one not contacted" : "";
+    if (lastBait && finiteNumber(data.last_bait_first_lick_latency_sec)) lastBait += " after " + formatSeconds(data.last_bait_first_lick_latency_sec);
+    $("spout-last-bait").textContent = data.manual_start_requested === true ? "Training starts after this drop" :
+      data.phase === "MANUAL_START_DELAY" ? "Training is starting" : lastBait || (data.phase === "MANUAL_BAIT" ? "Waiting for operator" : "");
   }
-  function spoutContact(value) { return value === true ? "YES" : value === false ? "NO" : "—"; }
-  function renderSpoutLast(data, isBaitView) {
-    var last = data.last_trial;
-    var hasBait = finiteNumber(data.completed_bait_reward_count) && data.completed_bait_reward_count > 0;
-    setHidden("spout-last-bait", !isBaitView || !hasBait);
-    setHidden("spout-last-reward", isBaitView || !last);
-    var hasLast = isBaitView ? hasBait : !!last;
-    setHidden("spout-last-empty", hasLast);
-    $("spout-last-empty").textContent = isBaitView ? "No completed bait reward" : "No completed reward";
-    if (isBaitView) {
-      $("spout-last-bait-index").textContent = formatInteger(data.bait_index !== null && data.bait_index !== undefined ? data.bait_index : data.completed_bait_reward_count);
-      $("spout-last-bait-contact").textContent = spoutContact(data.last_bait_contacted);
-      $("spout-last-bait-latency").textContent = formatSeconds(data.last_bait_first_lick_latency_sec);
-    } else if (last) {
-      $("spout-last-reward-index").textContent = formatInteger(last.training_reward_index !== undefined ? last.training_reward_index : last.trial);
-      $("spout-last-reward-contact").textContent = spoutContact(last.reward_contacted);
-      $("spout-last-reward-latency").textContent = formatSeconds(last.first_lick_latency_sec);
-      $("spout-last-licks-05").textContent = formatInteger(last.lick_count_reward_to_0p5_sec);
-      $("spout-last-licks-10").textContent = formatInteger(last.lick_count_reward_to_1p0_sec);
-      $("spout-last-licks-25").textContent = formatInteger(last.lick_count_reward_to_2p5_sec);
-    }
-  }
-  function currentRewardLabel(trial) { return trial.reward_eligible === true ? "R+" : trial.reward_eligible === false ? "R-" : "—"; }
+  function spoutContact(value) { return value === true ? "Yes" : value === false ? "No" : "—"; }
+  function currentRewardLabel(trial) { return trial.reward_eligible === true ? "R+" : trial.reward_eligible === false ? "R−" : "—"; }
   function renderHistory(data, isSpout, isNewProtocol) {
     var body = $("history");
     clear(body);
-    setHidden("reward-conditioning-history-head", isSpout);
+    setHidden("reward-conditioning-history-head", isSpout || isNewProtocol);
     setHidden("partial-reversal-history-head", isSpout || !isNewProtocol);
     setHidden("spout-history-head", !isSpout);
     $("history-title").textContent = isSpout ? "RECENT REWARDS" : "RECENT TRIALS";
     var rows = (data.recent_trials || []).slice(0, 20);
+    // Lick columns appear once a protocol sends those numbers.
+    var lickColumns = [["spout-lick-head-latency", "first_lick_latency_sec", formatSeconds], ["spout-lick-head-05", "lick_count_reward_to_0p5_sec", formatInteger],
+      ["spout-lick-head-25", "lick_count_reward_to_2p5_sec", formatInteger]].filter(function (column) {
+      var known = isSpout && rows.some(function (trial) { return finiteNumber(trial[column[1]]); });
+      setHidden(column[0], !known); return known;
+    });
     if (!rows.length) { var empty = document.createElement("tr"), emptyCell = document.createElement("td"); emptyCell.colSpan = 5; emptyCell.className = "empty"; emptyCell.textContent = isSpout ? "No scheduled rewards" : "No trial history"; empty.appendChild(emptyCell); body.appendChild(empty); return; }
     rows.forEach(function (trial) {
       var row = document.createElement("tr");
-      if (isSpout) { addCell(row, trial.training_reward_index !== undefined ? trial.training_reward_index : trial.trial); addCell(row, spoutContact(trial.reward_contacted)); addCell(row, formatSeconds(trial.first_lick_latency_sec)); addCell(row, formatInteger(trial.lick_count_reward_to_0p5_sec)); addCell(row, formatInteger(trial.lick_count_reward_to_2p5_sec)); }
-      else if (isNewProtocol) { addCell(row, trial.trial); addCell(row, trial.stimulus_role); addCell(row, currentRewardLabel(trial)); addCell(row, rewardLabel(trial)); addCell(row, trial.anticipatory_lick === true ? "YES" : trial.anticipatory_lick === false ? "NO" : "—", trial.anticipatory_lick ? "yes" : "no"); }
-      else { addCell(row, trial.trial); addCell(row, trial.stimulus_role); addCell(row, rewardLabel(trial)); addCell(row, trial.reward_omission ? "Yes" : "No"); addCell(row, trial.anticipatory_lick ? "YES" : "NO", trial.anticipatory_lick ? "yes" : "no"); }
+      if (isSpout) { addCell(row, trial.training_reward_index !== undefined ? trial.training_reward_index : trial.trial); addCell(row, spoutContact(trial.reward_contacted), trial.reward_contacted ? "yes" : "no"); lickColumns.forEach(function (column) { addCell(row, column[2](trial[column[1]])); }); }
+      else if (isNewProtocol) { addCell(row, trial.trial); addCell(row, roleLabel(trial.stimulus_role)); addCell(row, currentRewardLabel(trial)); addCell(row, rewardLabel(trial)); addCell(row, trial.anticipatory_lick === true ? "Yes" : trial.anticipatory_lick === false ? "No" : "—", trial.anticipatory_lick ? "yes" : "no"); }
+      else { addCell(row, trial.trial); addCell(row, trial.stimulus_role); addCell(row, rewardLabel(trial)); addCell(row, trial.reward_omission ? "Yes" : "No"); addCell(row, trial.anticipatory_lick ? "Yes" : "No", trial.anticipatory_lick ? "yes" : "no"); }
       body.appendChild(row);
     });
   }
@@ -370,6 +359,25 @@
     if (typeof trial.anticipatory_lick !== "boolean") return condition;
     return condition + " + " + (trial.reward_scheduled === false ? (trial.anticipatory_lick ? "lick" : "no lick") : (trial.anticipatory_lick ? "anticipatory lick" : "no anticipatory lick"));
   }
+  function renderProgress(data, session, isSpout, isNatural, isBaitView) {
+    var stimulus = isNatural && data.stimulus_state || {};
+    var done = isSpout ? data.training_reward_index : isNatural ? stimulus.sequence_index : data.trial;
+    var total = isSpout ? data.maximum_training_rewards : isNatural && finiteNumber(stimulus.sequence_total) ? stimulus.sequence_total : data.total_trials;
+    var of = function (value, all) { return finiteNumber(value) ? value + (finiteNumber(all) ? " / " + all : "") : "—"; };
+    renderFact("trial", $("trial-fact"), isSpout ? "—" : of(done, total));
+    renderFact("spout-reward-progress", $("spout-reward-fact"), isSpout && !isBaitView ? of(done, total) : "—");
+    renderFact("phase", $("phase-fact"), text(isNatural ? stimulus.phase : data.phase));
+    renderFact("phase-contingency", $("contingency-fact"), isSpout ? "—" : text(data.contingency_phase));
+    renderFact("block", $("block-fact"), of(data.block, data.total_blocks));
+    renderFact("spout-next-reward", $("next-reward-fact"), !isSpout || isBaitView || data.phase === "COMPLETE" ? "—" : formatSeconds(data.next_reward_in_sec));
+    // Without a trial count, the experiment's own estimate of the time left says how far it is.
+    var elapsed = session.source.elapsed_s, eta = session.source.eta_s, running = String(session.source.state).toUpperCase() === "RUNNING";
+    var fraction = finiteNumber(done) && finiteNumber(total) && total > 0 ? done / total :
+      running && finiteNumber(elapsed) && finiteNumber(eta) && elapsed + eta > 0 ? elapsed / (elapsed + eta) : null;
+    $("progress-bar").value = fraction === null ? 0 : Math.min(1, fraction);
+    setHidden("progress-bar", fraction === null);
+    setHidden("session-progress", $("session-data").hidden);
+  }
   function render(data) {
     var supervisor = data.supervisor || {}, rigSession = data.rig && data.rig.session || {};
     var supervisorMatches = supervisor.session_id && (!data.session_id || supervisor.session_id === data.session_id);
@@ -381,58 +389,60 @@
     var isNewProtocol = activeProtocol === "exposure_reward_partial_reversal_v1" || data.protocol_version === "exposure_reward_partial_reversal_v1" || data.new_reward_protocol_behavior_available === true;
     var isNatural = activeProtocol === "natural_images";
     var isLegacyReward = activeProtocol === "reward_conditioning";
-    var isBaitPhase = data.phase === "MANUAL_BAIT" || data.phase === "MANUAL_START_DELAY";
+    var isBaitPhase = data.phase === "BAIT" || data.phase === "MANUAL_BAIT" || data.phase === "MANUAL_START_DELAY";
     var isBaitView = isSpout && (isBaitPhase || (!data.phase && data.manual_bait_active === true));
-    $("session-id").textContent = text(data.session_id); $("protocol").textContent = text(data.protocol);
-    $("contingency-phase").textContent = text(data.contingency_phase);
-    $("telemetry-age").textContent = finiteNumber(data.last_packet_age_sec) ? formatDuration(data.last_packet_age_sec) + " ago" : "—";
+    var isWater = isSpout || isNewProtocol || isLegacyReward;
+    var session = shownSession(data), active = isActive(String(session.source.state || "").toUpperCase());
+    var hasData = !session.telemetryIsOlder && (!!data.session_id || finiteNumber(data.last_packet_age_sec));
+    setHidden("session-data", !hasData);
+    setHidden("no-session-data", hasData || !active);
+    $("no-session-data").textContent = "Waiting for the first data of this session.";
+    renderRow("telemetry-age", finiteNumber(data.last_packet_age_sec) ? formatDuration(data.last_packet_age_sec) + " ago" : "—");
     // Water sessions report a trial once it is over, so the picture is not what is on screen now.
-    $("stimulus-title").textContent = data.stimulus_is_last_trial === true && !isNatural ? "STIMULUS OF THE LAST FINISHED TRIAL" : "CURRENT STIMULUS";
-    $("trial-label").textContent = data.stimulus_is_last_trial === true && !isNatural ? "Trials finished" : "Trial / image";
+    var isLastTrial = data.stimulus_is_last_trial === true && !isNatural;
+    $("stimulus-title").textContent = isLastTrial ? "STIMULUS OF THE LAST FINISHED TRIAL" : "CURRENT STIMULUS";
+    $("trial-label").textContent = isNatural ? "Image" : isLastTrial ? "Trials finished" : "Trial";
     renderNaturalStimulus(data, isNatural);
     renderLickActivity(data);
-    $("connection").className = "status " + (data.connected ? "live" : "stale"); $("connection").lastElementChild.textContent = data.status || "STALE";
+    // Silence is only a warning while a session should be reporting.
+    $("connection").className = "status " + (data.connected ? "live" : active ? "stale" : "off"); $("connection").lastElementChild.textContent = data.status || "STALE";
     setHidden("reward-conditioning-session-view", isSpout); setHidden("spout-session-view", !isSpout);
-    setHidden("reward-conditioning-last-view", isSpout); setHidden("spout-last-view", !isSpout);
-    setHidden("outcome-summary", isNatural);
-    setHidden("legacy-behavior-view", isSpout || isNewProtocol || isNatural || !isLegacyReward);
-    setHidden("partial-reversal-behavior-view", isSpout || isNatural || !isNewProtocol);
+    var showStimulus = !isSpout && (isNatural || isWater || !!data.image);
+    var showOutcome = !isSpout && !isNatural && (isWater || !!data.last_trial);
+    setHidden("stimulus-view", !showStimulus); setHidden("outcome-summary", !showOutcome);
+    setHidden("stimulus-card", !showStimulus && !showOutcome);
+    setHidden("history-card", isNatural || !(isWater || (data.recent_trials || []).length));
+    setHidden("legacy-behavior-view", isNewProtocol || !isLegacyReward); setHidden("legacy-details", isNewProtocol || !isLegacyReward);
+    setHidden("partial-reversal-behavior-view", isSpout || isNatural || !isNewProtocol); setHidden("partial-reversal-details", isSpout || isNatural || !isNewProtocol);
     if (isSpout) {
       setHidden("spout-behavior-scheduled", isBaitView);
       setHidden("spout-behavior-manual", !isBaitView);
     }
-    $("session-title").textContent = isSpout ? "SPOUT TRAINING" : isNatural ? "NATURAL IMAGE SEQUENCE" :
-      isNewProtocol ? "PARTIAL REVERSAL" : isLegacyReward ? "REWARD CONDITIONING" : "TASK / TRIAL";
-    $("last-panel-title").textContent = isSpout ? (isBaitView ? "LAST BAIT" : "LAST REWARD") : "LAST TRIAL";
     if (isSpout) {
-      $("image").textContent = "—"; $("stimulus-role").textContent = "—"; setPreview(null);
-      renderSpoutBehavior(data, isBaitView); renderSpoutLast(data, isBaitView);
+      setPreview(null);
+      renderSpoutBehavior(data);
     } else if (isNatural) {
-      var stimulus = data.stimulus_state || {};
-      $("phase").textContent = text(stimulus.phase);
-      var sequenceTotal = finiteNumber(stimulus.sequence_total) ? stimulus.sequence_total : data.total_trials;
-      $("trial").textContent = stimulus.sequence_index == null ? "—" : text(stimulus.sequence_index) +
-        (sequenceTotal == null ? "" : " / " + sequenceTotal);
-      $("block").textContent = "—"; $("eta").textContent = formatEta(data.eta_sec);
-      $("phase-contingency").textContent = text(data.contingency_phase || stimulus.condition || stimulus.stimulus_role);
       renderLickTimeline(null);
     } else {
-      $("image").textContent = text(data.image); $("stimulus-role").textContent = text(data.stimulus_role); setPreview(data.image);
-      $("phase").textContent = text(data.phase); $("trial").textContent = data.trial == null ? "—" : text(data.trial) + (data.total_trials == null ? "" : " / " + data.total_trials);
-      $("block").textContent = data.block == null ? "—" : text(data.block) + (data.total_blocks == null ? "" : " / " + data.total_blocks); $("eta").textContent = formatEta(data.eta_sec);
-      $("phase-contingency").textContent = text(data.contingency_phase);
+      $("image").textContent = text(data.image); $("stimulus-role").textContent = roleLabel(data.stimulus_role); setPreview(data.image);
       if (isNewProtocol) renderPartialReversalBehavior(data); else renderRewardBehavior(data);
       renderLickTimeline(data.last_trial);
     }
+    renderProgress(data, session, isSpout, isNatural, isBaitView);
+    var columns = ["stimulus-card", "history-card"].filter(function (id) { return !$(id).hidden; }).length;
+    var hasDetails = ["partial-reversal-details", "legacy-details", "lick-card"].some(function (id) { return !$(id).hidden; });
+    setHidden("details-column", !hasDetails);
+    $("live-grid").className = "grid live-grid columns-" + (columns + (hasDetails ? 1 : 0)) + (isNatural ? " picture-first" : "");
+    setHidden("live-grid", !columns && !hasDetails);
     var last = data.last_trial, lastNode = $("last-trial"), summaryNode = $("last-summary");
     clear(lastNode);
-    if (!last) { lastNode.className = "last-trial empty"; lastNode.textContent = "No completed trial received"; summaryNode.textContent = "No completed trial received"; } else {
-      lastNode.className = "last-trial"; summaryNode.textContent = trialSummary(last); addPair(lastNode, "Trial", last.trial); addPair(lastNode, "Condition", last.stimulus_role); addPair(lastNode, "Reward", rewardLabel(last)); addPair(lastNode, "Reward contacted", rewardContactLabel(last)); addPair(lastNode, "Anticipatory lick", last.anticipatory_lick ? "YES" : "NO");
-      if (isNewProtocol) {
-        if (last.exposure_level !== undefined && last.exposure_level !== null) addPair(lastNode, "Exposure", last.exposure_level);
-        addPair(lastNode, "Current reward", currentRewardLabel(last));
-        if (last.reward_trajectory !== undefined && last.reward_trajectory !== null) addPair(lastNode, "Trajectory", last.reward_trajectory);
-      }
+    summaryNode.textContent = last ? trialSummary(last) : "No completed trial received";
+    if (last) {
+      addPair(lastNode, "Trial", last.trial);
+      addPair(lastNode, "Water", rewardLabel(last));
+      if (["Yes", "No"].indexOf(rewardContactLabel(last)) >= 0) addPair(lastNode, "Reward contacted", rewardContactLabel(last));
+      if (isNewProtocol) addPair(lastNode, "Cue", currentRewardLabel(last));
+      if (last.reward_trajectory !== undefined && last.reward_trajectory !== null) addPair(lastNode, "Trajectory", last.reward_trajectory);
     }
     renderHistory(data, isSpout, isNewProtocol);
   }
@@ -448,30 +458,33 @@
   var pendingControlIds = {};
   var hardwareLabels = { display: "Display", camera_1: "Camera 1", camera_2: "Camera 2", storage: "Storage", gpio: "GPIO", irig: "IRIG", chrony: "Chrony", audio: "Audio" };
   var integrityLabels = { event_drops: "Event drops", writer_errors: "Writer errors", kms_completed: "KMS completed", kms_long_intervals: "KMS long intervals", camera_errors: "Camera errors" };
-  function addStatus(parent, label, value) {
+  var PROBLEM = /error|fail|fault|lost|missing|disconnect|unavailable|degraded/i;
+  function addStatus(parent, label, value, isProblem) {
     var item = document.createElement("div"), name = document.createElement("span"), content = document.createElement("strong");
+    if (isProblem) item.className = "problem";
     name.textContent = label; content.textContent = statusValue(value); item.appendChild(name); item.appendChild(content); parent.appendChild(item);
   }
   function renderHardwareStatus(parent, values, compact) {
     clear(parent);
-    var labels = compact ? { display: "Display", camera_1: "Camera 1", camera_2: "Camera 2",
-      storage: "Storage", gpio: "GPIO" } : hardwareLabels;
-    Object.keys(labels).forEach(function (key) {
+    var words = function (value) { return typeof value === "string" ? value.replace(/_/g, " ") : value; };
+    Object.keys(hardwareLabels).forEach(function (key) {
+      if (compact && (values[key] === null || values[key] === undefined)) return;
       if ((key === "camera_1" || key === "camera_2") && Array.isArray(values.cameras) && values.cameras.length) return;
-      addStatus(parent, labels[key], values[key]);
+      addStatus(parent, hardwareLabels[key], words(values[key]), PROBLEM.test(statusValue(values[key])));
     });
     (values.cameras || []).forEach(function (camera, index) {
       if (!camera || typeof camera !== "object") return;
       var cameraId = camera.camera_id || camera.id || camera.role || "Camera " + (index + 1);
       var label = camera.role && camera.role !== cameraId ? cameraId + " (" + camera.role + ")" : cameraId;
-      addStatus(parent, label, camera.state || "unknown");
+      addStatus(parent, label, words(camera.state || "unknown"), PROBLEM.test(camera.state || ""));
     });
   }
   function renderIntegrityStatus(parent, values, compact) {
     clear(parent);
     Object.keys(integrityLabels).forEach(function (key) {
-      if (compact && ["event_drops", "writer_errors", "camera_errors"].indexOf(key) < 0) return;
-      addStatus(parent, integrityLabels[key], values[key]);
+      var isError = ["event_drops", "writer_errors", "camera_errors"].indexOf(key) >= 0;
+      if (compact && (!isError || values[key] === null || values[key] === undefined)) return;
+      addStatus(parent, integrityLabels[key], values[key], isError && values[key] > 0);
     });
   }
   function statusValue(value) {
@@ -640,12 +653,12 @@
     runtimeFieldInputs = {};
     (protocol ? protocol.runtime_fields : []).forEach(function (field) {
       if (field.type !== "subject_id") return;
-      var label = document.createElement("label"), input = document.createElement("input");
-      input.type = "text"; input.name = field.name; input.maxLength = 64;
+      var wrapper = document.createElement("div"), label = document.createElement("label"), input = document.createElement("input");
+      wrapper.className = "field"; input.type = "text"; input.name = field.name; input.maxLength = 64;
       input.pattern = "[A-Za-z0-9][A-Za-z0-9_\\-]{0,63}"; input.required = field.required === true;
       input.autocomplete = "off"; label.textContent = field.display_name; label.htmlFor = "runtime-" + field.name;
       input.id = "runtime-" + field.name;
-      container.appendChild(label); container.appendChild(input); runtimeFieldInputs[field.name] = input;
+      wrapper.appendChild(label); wrapper.appendChild(input); container.appendChild(wrapper); runtimeFieldInputs[field.name] = input;
       input.addEventListener("input", renderOperatorFromLastState);
     });
   }
@@ -664,20 +677,32 @@
     }
     return settingsValid() ? "" : "Correct the session settings to prepare a session.";
   }
-  var lastOperatorState = null;
+  function presetNotes(supervisor) {
+    var protocol = protocolChoices.find(function (item) { return item.protocol_id === supervisor.protocol_id; });
+    var preset = protocol && protocol.presets.find(function (item) { return item.preset_id === supervisor.preset_id; });
+    return preset && preset.description || "";
+  }
+  // The experiment withdraws bait while a drop is given and offers it again after; the button waits in place.
+  var baitOffered = {}, BAIT_PAUSE_MS = 15000;
+  function baitInReach(name, supervisor) {
+    if ((supervisor.capabilities || {})[name] === true) baitOffered[name] = { session: supervisor.session_id, at: Date.now() };
+    var offer = baitOffered[name];
+    return !!offer && offer.session === supervisor.session_id && isActive(supervisor.state) && Date.now() - offer.at < BAIT_PAUSE_MS;
+  }
+  var lastOperatorState = null, setupMadeRoom = null;
   function renderOperatorFromLastState() { if (lastOperatorState) renderOperator(lastOperatorState); }
   function renderOperator(data) {
     lastOperatorState = data;
-    var rig = data.rig || {}, session = rig.session || {}, supervisor = data.supervisor || {};
-    var observedActive = ["PREPARING", "READY", "RUNNING", "FINISHING"].indexOf(session.state) >= 0 && session.id;
-    var managed = supervisor.available && supervisor.session_id && (!observedActive || session.id === supervisor.session_id);
+    var supervisor = data.supervisor || {}, shown = shownSession(data);
+    var rig = shown.telemetryIsOlder ? {} : data.rig || {};
+    var managed = shown.managed, session = shown.observed, source = shown.source;
+    var observedActive = isActive(session.state) && session.id;
     var state = managed ? supervisor.state : (observedActive ? session.state + " · UNMANAGED" :
       (!supervisor.available ? "UNKNOWN · SUPERVISOR OFFLINE" : (session.state || "IDLE")));
     var sessionId = managed ? supervisor.session_id : session.id;
     var protocol = managed ? (supervisor.protocol_display_name || supervisor.protocol_id || supervisor.protocol) : session.protocol;
     if (managed && supervisor.preset_display_name) protocol += " · " + supervisor.preset_display_name;
-    var eta = managed ? supervisor.eta_s : session.eta_s;
-    var elapsed = managed ? supervisor.elapsed_s : session.elapsed_s;
+    var eta = source.eta_s, elapsed = source.elapsed_s;
     var capabilities = supervisor.capabilities || {};
     signedInOperator = data.control_enabled === true && data.operator ? data.operator : null;
     var canControl = supervisor.available === true && !!signedInOperator;
@@ -693,18 +718,17 @@
     var stateNode = $("operator-state"), stateText = String(state || "IDLE").toUpperCase();
     stateNode.className = "state-pill" + (stateText.indexOf("ERROR") >= 0 || stateText.indexOf("ABORTED") >= 0 ? " state-error" :
       stateText.indexOf("RUNNING") >= 0 ? " state-running" : stateText.indexOf("READY") >= 0 ? " state-ready" : "");
-    $("operator-session-id").textContent = text(sessionId || "No session");
-    $("operator-protocol").textContent = text(protocol);
-    $("operator-subject").textContent = text(managed ? supervisor.subject_id : session.subject_id);
-    $("operator-session-id").title = text(sessionId || "No session");
-    $("operator-protocol").title = text(protocol);
-    $("operator-elapsed").textContent = finiteNumber(elapsed) ? formatEta(elapsed) : "—";
-    $("operator-eta").textContent = finiteNumber(eta) ? formatEta(eta) : "—";
+    $("operator-session-id").textContent = text(sessionId); $("operator-session-id").title = text(sessionId);
+    $("operator-protocol").textContent = protocol || (sessionId ? "Protocol not reported" : "No session"); $("operator-protocol").title = text(protocol);
+    renderRow("operator-subject", text(source.subject_id)); renderRow("session-operator", text(managed ? supervisor.operator : null));
+    setHidden("session-facts", !sessionId);
+    renderRow("operator-elapsed", finiteNumber(elapsed) ? formatEta(elapsed) : "—");
+    renderRow("operator-eta", finiteNumber(eta) && isActive(source.state) ? formatEta(eta) : "—");
+    setHidden("session-times", !finiteNumber(elapsed));
     $("supervisor-connection").className = "status " + (supervisor.available ? "live" : "stale");
     $("supervisor-connection").lastElementChild.textContent = !supervisor.available ? "SUPERVISOR OFFLINE" :
       (supervisor.process_running && !taskControlAvailable && supervisor.state !== "PREPARING" ?
         "SUPERVISOR ONLINE · TASK CONTROL DEGRADED" : "SUPERVISOR ONLINE");
-    $("session-operator").textContent = text(managed ? supervisor.operator : null);
     setHidden("sign-in-form", !!signedInOperator); setHidden("signed-in", !signedInOperator);
     $("signed-in-name").textContent = text(signedInOperator);
     ["operator-name", "control-token", "sign-in-button"].forEach(function (id) { $(id).disabled = data.control_enabled !== true; });
@@ -717,14 +741,19 @@
       // The supervisor itself can cancel a launch that does not take commands yet.
       var reachable = taskControlAvailable || (name === "abort" && supervisor.state === "PREPARING");
       button.disabled = !canControl || !reachable || capabilities[name] !== true;
-      if (name.indexOf("bait_") === 0) button.hidden = capabilities[name] !== true;
+      if (name.indexOf("bait_") === 0) button.hidden = !baitInReach(name, supervisor);
     });
-    var activeSession = ["PREPARING", "READY", "RUNNING", "FINISHING"].indexOf(supervisor.state) >= 0;
+    var activeSession = isActive(supervisor.state), rigBusy = activeSession || unmanagedActive;
+    // Setup makes room for a running session and comes back after it; in between it stays as people leave it.
+    if (rigBusy !== setupMadeRoom) {
+      setupMadeRoom = rigBusy; $("launch-options").open = !rigBusy;
+      $("setup-title").textContent = rigBusy ? "Settings for the next session" : "New session";
+    }
+    renderEarlierSessions(supervisor.session_history || [], rigBusy);
+    $("preset-description").textContent = presetChoice && presetChoice.description || "";
+    setHidden("preset-description", !(presetChoice && presetChoice.description));
     $("session-settings").classList.toggle("active-session-settings", activeSession);
-    $("manual-bait-explanation").textContent = capabilities.bait_left === true || capabilities.bait_right === true ?
-      "The engine advertises these semantic actions. An accepted request does not confirm delivery completion." :
-      (supervisor.session_id ? "Manual bait not supported in this engine state or protocol." :
-        "Manual bait is unavailable until an active engine advertises a calibrated reward action.");
+    setHidden("manual-bait-area", $("bait-left-button").hidden && $("bait-right-button").hidden);
     ["bait_left", "bait_right"].forEach(function (name) {
       var button = $(name.replace("_", "-") + "-button");
       var busy = Date.now() < (baitBusyUntil[name] || 0) || baitBusyUntil[name] === Infinity;
@@ -734,26 +763,30 @@
       "A session is active. Changes here affect future sessions only; its resolved plan is fixed." :
       "These values apply to a future session only. A prepared session keeps its resolved settings.";
     updateSettingsSummary();
-    if (data.control_enabled !== true) $("control-help").textContent = "Browser controls are disabled until the server is configured with RIG_MONITOR_CONTROL_TOKEN.";
-    else if (!signedInOperator) $("control-help").textContent = "Sign in with your name and the rig password to control the rig. Anyone can watch without signing in.";
-    else if (!supervisor.available) $("control-help").textContent = "Supervisor unavailable. Task state is unknown unless telemetry is still arriving; no launch is attempted.";
-    else if (supervisor.state === "PREPARING" && supervisor.process_running) $("control-help").textContent = supervisor.launch_error ||
+    var help = "";
+    if (data.control_enabled !== true) help = "Browser controls are disabled until the server is configured with RIG_MONITOR_CONTROL_TOKEN.";
+    else if (!signedInOperator) help = "Sign in with your name and the rig password to control the rig. Anyone can watch without signing in.";
+    else if (!supervisor.available) help = "Supervisor unavailable. Task state is unknown unless telemetry is still arriving; no launch is attempted.";
+    else if (supervisor.state === "PREPARING" && supervisor.process_running) help = supervisor.launch_error ||
       "Preparing the display, cameras and pictures. Start becomes available when the experiment is ready.";
-    else if (supervisor.process_running && !taskControlAvailable) $("control-help").textContent = "Experiment process is alive but its control endpoint is unavailable. The task is left running.";
-    else if (supervisor.recovery_state === "STALE") $("control-help").textContent = "Saved process identity is stale; no controls were sent to that PID.";
-    else if (supervisor.launch_error) $("control-help").textContent = supervisor.launch_error + (supervisor.engine_error_summary ? ": " + supervisor.engine_error_summary : "");
-    else if (supervisor.recovery_diagnostic) $("control-help").textContent = supervisor.recovery_diagnostic;
-    else if (supervisor.engine_error_summary) $("control-help").textContent = supervisor.engine_error_summary;
-    else if (unmanagedActive) $("control-help").textContent = "A session started outside this monitor is running. New launches are blocked until it ends.";
-    else if (unmanaged) $("control-help").textContent = "A session started outside this monitor was last heard from " + formatDuration(unmanaged.last_packet_age_sec) + " ago and never reported ending.";
-    else if (supervisor.process_running === true && terminal) $("control-help").textContent = "The previous experiment process has not exited. New launches are blocked.";
-    else $("control-help").textContent = "Commands are acknowledged by the supervisor and validated by the experiment process.";
+    else if (supervisor.process_running && !taskControlAvailable) help = "Experiment process is alive but its control endpoint is unavailable. The task is left running.";
+    else if (supervisor.recovery_state === "STALE") help = "Saved process identity is stale; no controls were sent to that PID.";
+    else if (supervisor.launch_error) help = supervisor.launch_error + (supervisor.engine_error_summary ? ": " + supervisor.engine_error_summary : "");
+    else if (supervisor.recovery_diagnostic) help = supervisor.recovery_diagnostic;
+    else if (supervisor.engine_error_summary) help = supervisor.engine_error_summary;
+    else if (unmanagedActive) help = "A session started outside this monitor is running. New launches are blocked until it ends.";
+    else if (unmanaged) help = "A session started outside this monitor was last heard from " + formatDuration(unmanaged.last_packet_age_sec) + " ago and never reported ending.";
+    else if (supervisor.process_running === true && terminal) help = "The previous experiment process has not exited. New launches are blocked.";
+    else if (supervisor.state === "READY" && capabilities.start === true) help = ("Ready. Press Start to begin. " + presetNotes(supervisor)).trim();
+    $("control-help").textContent = help; setHidden("control-help", !help);
+    $("control-help").className = "control-help" + (signedInOperator && (!supervisor.available || supervisor.launch_error || supervisor.engine_error_summary) ? " problem" : "");
 
     var hardwareValues = rig.hardware || {};
     renderHardwareStatus($("hardware-status"), hardwareValues, false);
     renderHardwareStatus($("hardware-strip"), hardwareValues, true);
     renderIntegrityStatus($("integrity-status"), rig.integrity || {}, false);
     renderIntegrityStatus($("integrity-strip"), rig.integrity || {}, true);
+    setHidden("rig-health-empty", !!$("hardware-strip").firstChild || !!$("integrity-strip").firstChild);
     $("hardware-raw").textContent = Object.keys(hardwareValues).length ? JSON.stringify(hardwareValues, null, 2) : "No hardware status received";
     $("integrity-raw").textContent = Object.keys(rig.integrity || {}).length ? JSON.stringify(rig.integrity, null, 2) : "No integrity status received";
     var protocolNode = $("protocol-status"); clear(protocolNode);
@@ -766,7 +799,7 @@
     summaryKeys.forEach(function (key) { addStatus(protocolNode, key.replace(/_/g, " "), protocolState[key]); });
     $("protocol-raw").textContent = protocolKeys.length ? JSON.stringify(protocolState, null, 2) : "No protocol state received";
     var eventsNode = $("recent-events"); clear(eventsNode);
-    var events = (supervisor.recent_events || []).concat(data.recent_events || []).slice(0, 12);
+    var events = (supervisor.recent_events || []).concat(shown.telemetryIsOlder ? [] : data.recent_events || []).slice(0, 12);
     $("events-raw").textContent = events.length ? JSON.stringify(events, null, 2) : "No events received";
     if (!events.length) { var emptyEvents = document.createElement("span"); emptyEvents.className = "empty"; emptyEvents.textContent = "No events received"; eventsNode.appendChild(emptyEvents); }
     events.forEach(function (item) {
@@ -774,6 +807,20 @@
       label.textContent = item.event || item.type || "event";
       var description = item.channel || item.session_id || (item.trial !== undefined ? "trial " + item.trial : "");
       detail.textContent = description; row.appendChild(label); row.appendChild(detail); eventsNode.appendChild(row);
+    });
+  }
+  function renderEarlierSessions(sessions, rigBusy) {
+    var body = $("earlier-sessions"); clear(body);
+    setHidden("earlier-sessions-card", rigBusy || !sessions.length);
+    sessions.slice(0, 8).forEach(function (item) {
+      var row = document.createElement("tr"), started = new Date(item.started_at_utc || NaN);
+      addCell(row, isNaN(started) ? "—" : started.toLocaleString([], { dateStyle: "medium", timeStyle: "short" }));
+      addCell(row, item.subject_id);
+      addCell(row, [item.protocol_display_name || item.protocol_id, item.preset_display_name].filter(Boolean).join(" · "));
+      addCell(row, item.operator);
+      addCell(row, { COMPLETE: "Finished", ABORTED: "Aborted", ERROR: "Failed" }[item.state] || item.state, item.state === "ERROR" ? "failed" : "");
+      var reason = document.createElement("td"); reason.className = "wide"; reason.textContent = item.launch_error || item.engine_error_summary || ""; row.appendChild(reason);
+      body.appendChild(row);
     });
   }
   var protocolsLoading = false;
@@ -873,7 +920,7 @@
         if (isBait) {
           baitBusyUntil[command] = Date.now() + 1500;
           $("control-message").textContent = "Engine accepted the manual bait request. Delivery completion is not reported to this monitor.";
-        } else $("control-message").textContent = command === "prepare" ? "" : command.replace(/_/g, " ") + " acknowledged";
+        } else $("control-message").textContent = "";
         poll();
       })
       .catch(function (error) {

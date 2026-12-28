@@ -9,28 +9,12 @@
 <body>
   <main class="shell">
     <header class="topbar">
-      <div class="brand">
-        <p class="eyebrow">PI RIG OPERATOR</p>
-        <h1>Rig Monitor</h1>
-      </div>
-      <div class="operator-identity">
-        <strong id="operator-state">IDLE</strong>
-        <span id="operator-session-id">No session</span>
-        <span id="operator-protocol">—</span>
-        <span>Subject <b id="operator-subject">—</b></span>
-      </div>
-      <div class="operator-metrics">
-        <div><span>Elapsed</span><strong id="operator-elapsed">—</strong></div>
-        <div><span>ETA</span><strong id="operator-eta">—</strong></div>
-      </div>
+      <h1>Rig Monitor</h1>
       <div class="connections">
         <div id="connection" class="status stale"><span class="dot"></span><span>TELEMETRY STALE</span></div>
+        <span class="last-update">Last update <span id="telemetry-age">—</span></span>
         <div id="supervisor-connection" class="status stale"><span class="dot"></span><span>SUPERVISOR OFFLINE</span></div>
       </div>
-    </header>
-    <p class="meta telemetry-meta">Started by: <span id="session-operator">—</span> · Last update: <span id="telemetry-age">—</span> · Telemetry session: <span id="session-id">—</span> · Protocol: <span id="protocol">—</span> · Contingency: <span id="contingency-phase">—</span></p>
-
-    <section class="card operator-panel" aria-label="Session controls">
       <form id="sign-in-form" class="sign-in" autocomplete="off">
         <label for="operator-name">Your name</label>
         <input id="operator-name" type="text" maxlength="64" autocomplete="off" disabled>
@@ -42,25 +26,71 @@
         <span>Signed in as <b id="signed-in-name">—</b></span>
         <button id="sign-out-button" type="button">Sign out</button>
       </div>
-      <details id="launch-options" class="launch-options" open>
-        <summary>Protocol and session setup</summary>
-        <div class="launch-fields">
-          <label for="protocol-select">Protocol</label>
-          <select id="protocol-select" disabled><option value="">Loading protocols…</option></select>
-          <label for="preset-select">Preset</label>
-          <select id="preset-select" disabled><option value="">Loading presets…</option></select>
-          <div id="runtime-fields" class="runtime-fields"></div>
+    </header>
+
+    <section class="card session-bar" aria-label="Session and controls">
+      <div class="session-head">
+        <strong id="operator-state" class="state-pill">IDLE</strong>
+        <div class="session-name">
+          <h2 id="operator-protocol">No session</h2>
+          <p id="session-facts" class="session-facts" hidden>
+            <span>Mouse <b id="operator-subject">—</b></span>
+            <span>Started by <b id="session-operator">—</b></span>
+            <span id="operator-session-id" class="session-id">—</span>
+          </p>
         </div>
-      </details>
+        <div id="session-times" class="operator-metrics" hidden>
+          <div><span>Elapsed</span><strong id="operator-elapsed">—</strong></div>
+          <div><span>Time left</span><strong id="operator-eta">—</strong></div>
+        </div>
+        <div class="controls-row">
+          <button id="start-button" type="button" disabled>Start</button>
+          <button id="stop-button" type="button" disabled>Stop</button>
+          <button id="abort-button" class="danger" type="button" disabled>Abort</button>
+        </div>
+      </div>
+      <div id="session-progress" class="session-progress" hidden>
+        <progress id="progress-bar" class="progress-bar" max="1" value="0" aria-label="Session progress"></progress>
+        <div class="progress-facts">
+          <span id="trial-fact"><span id="trial-label">Trial</span> <b id="trial">—</b></span>
+          <span id="spout-reward-fact" hidden>Rewards given <b id="spout-reward-progress">—</b></span>
+          <span id="phase-fact">Phase <b id="phase">—</b></span>
+          <span id="contingency-fact">Condition <b id="phase-contingency">—</b></span>
+          <span id="block-fact">Block <b id="block">—</b></span>
+          <span id="next-reward-fact">Next reward in <b id="spout-next-reward">—</b></span>
+        </div>
+      </div>
+      <div id="manual-bait-area" class="manual-bait-area" hidden>
+        <strong>Manual bait</strong>
+        <button id="bait-left-button" type="button" hidden disabled>Bait left</button>
+        <button id="bait-right-button" type="button" hidden disabled>Bait right</button>
+        <span>Asks the experiment for one drop. An accepted request does not confirm that water came out.</span>
+      </div>
+      <p id="control-help" class="control-help">Sign in to control the rig.</p>
+      <p id="control-message" class="control-message" role="status" aria-live="polite"></p>
+    </section>
+
+    <details id="launch-options" class="card launch-options" open>
+      <summary id="setup-title">New session</summary>
+      <div class="launch-fields">
+        <div class="field"><label for="protocol-select">Protocol</label>
+          <select id="protocol-select" disabled><option value="">Loading protocols…</option></select></div>
+        <div class="field"><label for="preset-select">Preset</label>
+          <select id="preset-select" disabled><option value="">Loading presets…</option></select></div>
+        <div id="runtime-fields" class="runtime-fields"></div>
+        <button id="prepare-button" class="primary" type="button" disabled>Prepare</button>
+        <p id="prepare-hint" class="prepare-hint" hidden></p>
+      </div>
+      <p id="preset-description" class="preset-description" hidden></p>
       <details id="session-settings" class="session-settings">
-        <summary>Session Settings <span id="settings-dirty" class="settings-dirty">Defaults</span></summary>
+        <summary>Session settings <span id="settings-dirty" class="settings-dirty">Defaults</span></summary>
         <p id="settings-future-note" class="settings-future-note">These values apply to a future session only. A prepared session keeps its resolved settings.</p>
         <div id="parameter-fields" class="parameter-fields"></div>
         <div class="profile-controls">
-          <label for="session-profile-select">Saved profile</label>
-          <select id="session-profile-select"><option value="">Protocol defaults</option></select>
-          <label for="profile-name">Profile name</label>
-          <input id="profile-name" type="text" maxlength="64" autocomplete="off">
+          <div class="field"><label for="session-profile-select">Saved profile</label>
+            <select id="session-profile-select"><option value="">Protocol defaults</option></select></div>
+          <div class="field"><label for="profile-name">Profile name</label>
+            <input id="profile-name" type="text" maxlength="64" autocomplete="off"></div>
           <button id="profile-save-button" type="button" disabled>Save as new</button>
           <button id="profile-update-button" type="button" disabled>Update profile</button>
           <button id="profile-delete-button" class="danger" type="button" disabled>Delete profile</button>
@@ -69,165 +99,124 @@
         <p id="profile-message" class="control-message" role="status" aria-live="polite"></p>
         <div class="resolved-settings"><strong>Resolved settings</strong><span id="resolved-settings-summary">No editable settings for this preset.</span></div>
       </details>
-      <div class="controls-row">
-        <button id="prepare-button" type="button" disabled>Prepare</button>
-        <button id="start-button" type="button" disabled>Start task</button>
-        <button id="stop-button" type="button" disabled>Stop</button>
-        <button id="abort-button" class="danger" type="button" disabled>Abort</button>
+    </details>
+
+    <p id="no-session-data" class="card no-session-data" hidden></p>
+
+    <div id="session-data" hidden>
+      <div id="reward-conditioning-session-view">
+        <section id="partial-reversal-behavior-view" class="tiles" aria-label="Behavior" hidden>
+          <article class="card tile"><h3>Anticipatory licks · R+</h3><strong id="r-plus-anticipatory-rate">—</strong><progress id="r-plus-anticipatory-rate-meter" max="1" value="0" hidden></progress><p id="r-plus-anticipatory-rate-detail"></p></article>
+          <article class="card tile"><h3>Anticipatory licks · R−</h3><strong id="r-minus-anticipatory-rate">—</strong><progress id="r-minus-anticipatory-rate-meter" max="1" value="0" hidden></progress><p id="r-minus-anticipatory-rate-detail"></p></article>
+          <article class="card tile"><h3>R+ minus R−</h3><strong id="r-discrimination">—</strong><p>Reversal readiness: <b id="reversal-readiness">—</b></p></article>
+          <article class="card tile"><h3>Total water</h3><strong id="new-total-water">—</strong><p>Rewards <b id="new-water-delivered">—</b>, test drops <b id="new-bait-water">—</b></p></article>
+        </section>
+        <section id="legacy-behavior-view" class="tiles" aria-label="Behavior" hidden>
+          <article class="card tile"><h3>Rewards contacted</h3><strong id="reward-contact-rate">—</strong><progress id="reward-contact-rate-meter" max="1" value="0" hidden></progress><p id="reward-contact-rate-detail"></p></article>
+          <article class="card tile"><h3>Anticipatory licks · rewarded cue</h3><strong id="rewarded-cue-anticipatory-rate">—</strong><progress id="rewarded-cue-anticipatory-rate-meter" max="1" value="0" hidden></progress><p id="rewarded-cue-anticipatory-rate-detail"></p></article>
+          <article class="card tile"><h3>Anticipatory licks · unrewarded cue</h3><strong id="unrewarded-cue-anticipatory-rate">—</strong><progress id="unrewarded-cue-anticipatory-rate-meter" max="1" value="0" hidden></progress><p id="unrewarded-cue-anticipatory-rate-detail"></p></article>
+          <article class="card tile"><h3>Water delivered</h3><strong id="water-delivered">—</strong></article>
+        </section>
       </div>
-      <p id="prepare-hint" class="control-help prepare-hint" hidden></p>
-      <div id="manual-bait-area" class="manual-bait-area">
-        <strong>Manual Bait</strong>
-        <span id="manual-bait-explanation">Manual bait is unavailable until the active engine advertises a calibrated reward action.</span>
-        <button id="bait-left-button" type="button" hidden disabled>Bait left</button>
-        <button id="bait-right-button" type="button" hidden disabled>Bait right</button>
+      <div id="spout-session-view" hidden>
+        <section id="spout-behavior-scheduled" class="tiles" aria-label="Behavior">
+          <article class="card tile"><h3>Rewards collected</h3><strong id="spout-retrieval-rate">—</strong><progress id="spout-retrieval-rate-meter" max="1" value="0" hidden></progress><p id="spout-retrieval-rate-detail"></p></article>
+          <article class="card tile"><h3 id="spout-recent20-title">Last 20 rewards</h3><strong id="spout-recent20">—</strong><progress id="spout-recent20-meter" max="1" value="0" hidden></progress><p id="spout-recent20-detail"></p></article>
+          <article class="card tile"><h3>Training criterion</h3><strong id="spout-criterion" class="tile-word">—</strong><p id="spout-pass-reward-row" hidden>Reached at reward <b id="spout-pass-reward">—</b></p></article>
+          <article class="card tile"><h3>Total water</h3><strong id="spout-total-water">—</strong><p>Rewards <b id="spout-training-water">—</b><span hidden> (<span id="spout-reward-volume">—</span> each)</span>, bait <b id="spout-bait-water">—</b></p></article>
+        </section>
+        <section id="spout-behavior-manual" class="tiles" aria-label="Bait" hidden>
+          <article class="card tile"><h3>Bait drops</h3><strong id="spout-bait-drops">—</strong><p id="spout-last-bait"></p></article>
+          <article class="card tile"><h3>Bait drops contacted</h3><strong id="spout-bait-contact">—</strong><progress id="spout-bait-contact-meter" max="1" value="0" hidden></progress><p id="spout-bait-contact-detail"></p></article>
+          <article class="card tile"><h3>Bait water</h3><strong id="spout-manual-bait-water">—</strong></article>
+          <article id="spout-lick-tile" class="card tile"><h3>Licks in the last 2 s</h3><strong id="spout-recent-licks">—</strong><p><span id="spout-lick-status">quiet</span> · last lick <b id="spout-last-lick">—</b></p></article>
+        </section>
       </div>
-      <p id="control-help" class="control-help">Sign in to control the rig. Commands go through the supervisor and experiment control socket.</p>
-      <p id="control-message" class="control-message" role="status" aria-live="polite"></p>
-    </section>
 
-    <section class="grid live-grid" aria-label="Live experiment status">
-      <article class="card stimulus-card">
-        <p class="eyebrow" id="stimulus-title">CURRENT STIMULUS</p>
-        <div class="preview"><img id="preview-image" alt="Current natural image source preview" hidden><span id="stimulus-preview-empty" class="stimulus-preview-empty">No active stimulus</span><span id="preview-message" hidden>Stimulus image unavailable</span></div>
-        <div class="stimulus-identity">
-          <div class="filename" id="image">—</div>
-          <div class="role" id="stimulus-role">—</div>
-        </div>
-        <div id="natural-stimulus-details" class="natural-stimulus-details" hidden>
-          <div class="metric-row"><span>Source filename</span><strong id="stimulus-filename">—</strong></div>
-          <div class="metric-row"><span>Trial / sequence</span><strong id="stimulus-sequence">—</strong></div>
-          <div class="metric-row"><span>Telemetry</span><strong id="stimulus-freshness">—</strong></div>
-        </div>
-      </article>
+      <section id="live-grid" class="grid live-grid" aria-label="Live experiment status">
+        <article id="stimulus-card" class="card stimulus-card">
+          <div id="stimulus-view">
+            <h3 id="stimulus-title">CURRENT STIMULUS</h3>
+            <div class="preview"><img id="preview-image" alt="Current natural image source preview" hidden><span id="stimulus-preview-empty" class="stimulus-preview-empty">No active stimulus</span><span id="preview-message" hidden>Stimulus image unavailable</span></div>
+            <div class="stimulus-identity">
+              <div class="filename" id="image">—</div>
+              <div class="role" id="stimulus-role">—</div>
+            </div>
+          </div>
+          <div id="outcome-summary" class="outcome-summary">
+            <h3>LAST TRIAL</h3>
+            <p id="last-summary" class="summary-line">No completed trial received</p>
+            <div id="last-trial" class="last-trial"></div>
+            <div id="lick-timeline-section" class="lick-timeline-section" hidden>
+              <h3>LICKS IN THE LAST TRIAL</h3>
+              <svg id="lick-timeline" viewBox="0 0 600 195" role="img" aria-label="Last-trial lick timeline"></svg>
+            </div>
+          </div>
+        </article>
 
-      <article class="card session-card">
-        <p class="eyebrow" id="session-title">TASK / TRIAL</p>
-        <div id="reward-conditioning-session-view">
-          <div class="metric-grid task-metrics">
-            <div class="metric-row"><span>Phase</span><strong id="phase">—</strong></div>
-            <div class="metric-row" id="contingency-row"><span>Condition</span><strong id="phase-contingency">—</strong></div>
-            <div class="metric-row"><span id="trial-label">Trial / image</span><strong id="trial">—</strong></div>
-            <div class="metric-row"><span>Block</span><strong id="block">—</strong></div>
-            <div class="metric-row"><span>ETA</span><strong id="eta">—</strong></div>
+        <article id="history-card" class="card history-card">
+          <div class="section-heading"><h3 id="history-title">RECENT TRIALS</h3><span>Newest first</span></div>
+          <div class="table-wrap" tabindex="0" aria-labelledby="history-title">
+            <table>
+              <thead id="reward-conditioning-history-head"><tr><th>Trial</th><th>Role</th><th>Reward</th><th>Omission</th><th>Anticip. lick</th></tr></thead>
+              <thead id="partial-reversal-history-head" hidden><tr><th>Trial</th><th>Image</th><th>Cue</th><th>Water</th><th>Anticip. lick</th></tr></thead>
+              <thead id="spout-history-head" hidden><tr><th>Reward</th><th>Contacted</th><th id="spout-lick-head-latency">First lick</th><th id="spout-lick-head-05">Licks 0–0.5 s</th><th id="spout-lick-head-25">Licks 0–2.5 s</th></tr></thead>
+              <tbody id="history"><tr><td colspan="5" class="empty">No trial history</td></tr></tbody>
+            </table>
           </div>
-          <div id="legacy-behavior-view" class="behavior-section" hidden>
-            <p class="eyebrow">REWARD / BEHAVIOR</p>
-            <div class="metric-grid behavior-metrics">
-              <div class="metric-row"><span>Reward contact</span><strong id="reward-contact-rate">—</strong></div>
-              <div class="metric-row"><span>Rewarded-cue anticip. lick</span><strong id="rewarded-cue-anticipatory-rate">—</strong></div>
-              <div class="metric-row"><span>Unrewarded-cue anticip. lick</span><strong id="unrewarded-cue-anticipatory-rate">—</strong></div>
-              <div class="metric-row"><span>Water delivered</span><strong id="water-delivered">—</strong></div>
-            </div>
-            <details class="inline-details">
-              <summary>Additional reward metrics</summary>
-              <div class="metric-grid behavior-metrics">
-                <div class="metric-row"><span>Low-prob cue anticip. lick</span><strong id="low-prob-cue-anticipatory-rate">—</strong></div>
-                <div class="metric-row"><span>Likely consumed</span><strong id="water-likely-consumed">—</strong></div>
-                <div class="metric-row"><span>Reward volume</span><strong id="reward-volume">—</strong></div>
-              </div>
-              <p class="behavior-help">Reward contact is the fraction of verified delivered rewards with a lick before suction. Cue anticipatory rates use completed trials and the 0–1 s pre-reward window; omissions remain in the rewarded-cue denominator. Likely consumed is a contact-based estimate, not direct fluid-intake measurement.</p>
-            </details>
-          </div>
-          <div id="partial-reversal-behavior-view" class="behavior-section" hidden>
-            <p class="eyebrow">BEHAVIOR</p>
-            <div class="metric-grid behavior-metrics">
-              <div class="metric-row"><span>Reward contact</span><strong id="new-reward-contact-rate">—</strong></div>
-              <div class="metric-row"><span>Current R+ anticipatory lick</span><strong id="r-plus-anticipatory-rate">—</strong></div>
-              <div class="metric-row"><span>Current R− anticipatory lick</span><strong id="r-minus-anticipatory-rate">—</strong></div>
-              <div class="metric-row"><span>R+ − R− discrimination</span><strong id="r-discrimination">—</strong></div>
-              <div class="metric-row"><span>R+ omission anticipatory lick</span><strong id="r-plus-omission-rate">—</strong></div>
-              <div class="metric-row"><span>Reversal readiness</span><strong id="reversal-readiness">—</strong></div>
-              <div class="metric-row"><span>Reward water</span><strong id="new-water-delivered">—</strong></div>
-              <div class="metric-row"><span>Total water with test drops</span><strong id="new-total-water">—</strong></div>
-            </div>
-            <details class="inline-details">
-              <summary>Exposure and water breakdown</summary>
-              <div class="metric-grid behavior-metrics">
-                <div class="metric-row"><span>High R+</span><strong id="high-r-plus-rate">—</strong></div>
-                <div class="metric-row"><span>High R−</span><strong id="high-r-minus-rate">—</strong></div>
-                <div class="metric-row"><span>Medium R+</span><strong id="medium-r-plus-rate">—</strong></div>
-                <div class="metric-row"><span>Medium R−</span><strong id="medium-r-minus-rate">—</strong></div>
-                <div class="metric-row"><span>Low R−</span><strong id="low-r-minus-rate">—</strong></div>
-                <div class="metric-row"><span>Likely consumed</span><strong id="new-water-likely-consumed">—</strong></div>
-                <div class="metric-row"><span>Reward volume</span><strong id="new-reward-volume">—</strong></div>
-              </div>
-              <p class="behavior-help">R+ and R− rates use experiment cumulative counters. Reversal readiness is judged only after all 500 trials. It is operator feedback only and never changes the task.</p>
-            </details>
-          </div>
-        </div>
-        <div id="spout-session-view" class="protocol-view" hidden>
-          <div class="metric-grid task-metrics">
-            <div class="metric-row"><span>Phase</span><strong id="spout-phase">—</strong></div>
-            <div class="metric-row"><span>Reward progress</span><strong id="spout-reward-progress">—</strong></div>
-            <div class="metric-row"><span>Next reward</span><strong id="spout-next-reward">—</strong></div>
-          </div>
-          <div id="spout-behavior-scheduled" class="behavior-section">
-            <p class="eyebrow">WATER / BEHAVIOR</p>
-            <div class="metric-grid behavior-metrics">
-              <div class="metric-row"><span>Retrieval success</span><strong id="spout-retrieval-rate">—</strong></div>
-              <div class="metric-row"><span>Recent-20</span><strong id="spout-recent20">—</strong></div>
-              <div class="metric-row"><span>Criterion</span><strong id="spout-criterion">—</strong></div>
-              <div class="metric-row" id="spout-pass-reward-row" hidden><span>Pass reward</span><strong id="spout-pass-reward">—</strong></div>
-              <div class="metric-row"><span>Training water</span><strong id="spout-training-water">—</strong></div>
-              <div class="metric-row"><span>Bait water</span><strong id="spout-bait-water">—</strong></div>
-              <div class="metric-row"><span>Total water</span><strong id="spout-total-water">—</strong></div>
-              <div class="metric-row"><span>Reward volume</span><strong id="spout-reward-volume">—</strong></div>
-              <div class="metric-row"><span>Total licks</span><strong id="spout-total-licks">—</strong></div>
-            </div>
-          </div>
-          <div id="spout-behavior-manual" class="behavior-section" hidden>
-            <p class="eyebrow">MANUAL REWARD / BEHAVIOR</p>
-            <div class="metric-grid behavior-metrics">
-              <div class="metric-row"><span>Bait drops</span><strong id="spout-bait-drops">—</strong></div>
-              <div class="metric-row"><span>Bait contacted</span><strong id="spout-bait-contact">—</strong></div>
-              <div class="metric-row"><span>Bait water</span><strong id="spout-manual-bait-water">—</strong></div>
-              <div class="metric-row"><span>Licks last 2 s</span><strong id="spout-recent-licks">—</strong></div>
-              <div class="metric-row"><span>Last lick</span><strong id="spout-last-lick">—</strong></div>
-              <div class="metric-row"><span>Status</span><strong id="spout-lick-status">quiet</strong></div>
-              <div class="metric-row"><span>Training</span><strong id="spout-training-status">Waiting for operator</strong></div>
-            </div>
-          </div>
-          <p class="behavior-help">Retrieval and water values come from experiment telemetry. Lick status is operator feedback; dashboard timing is not scientific timing.</p>
-        </div>
-        <div id="outcome-summary" class="outcome-summary">
-          <p class="eyebrow" id="last-panel-title">LAST TRIAL</p>
-          <div id="reward-conditioning-last-view">
-            <div id="last-summary" class="summary-line">No completed trial received</div>
-            <div id="last-trial" class="last-trial empty">No completed trial received</div>
-          </div>
-          <div id="spout-last-view" class="protocol-view" hidden>
-            <div id="spout-last-empty" class="summary-line">No completed reward</div>
-            <div id="spout-last-bait" class="metric-grid spout-last-details" hidden>
-              <div class="metric-row"><span>Bait</span><strong id="spout-last-bait-index">—</strong></div>
-              <div class="metric-row"><span>Reward contacted</span><strong id="spout-last-bait-contact">—</strong></div>
-              <div class="metric-row"><span>First lick</span><strong id="spout-last-bait-latency">—</strong></div>
-            </div>
-            <div id="spout-last-reward" class="metric-grid spout-last-details" hidden>
-              <div class="metric-row"><span>Reward</span><strong id="spout-last-reward-index">—</strong></div>
-              <div class="metric-row"><span>Reward contacted</span><strong id="spout-last-reward-contact">—</strong></div>
-              <div class="metric-row"><span>First lick latency</span><strong id="spout-last-reward-latency">—</strong></div>
-              <div class="metric-row"><span>Licks 0–0.5 s</span><strong id="spout-last-licks-05">—</strong></div>
-              <div class="metric-row"><span>Licks 0–1.0 s</span><strong id="spout-last-licks-10">—</strong></div>
-              <div class="metric-row"><span>Licks 0–2.5 s</span><strong id="spout-last-licks-25">—</strong></div>
-            </div>
-          </div>
-        </div>
-      </article>
+        </article>
 
-      <article class="card lick-card">
-        <p class="eyebrow">LICK ACTIVITY · OBSERVATIONAL</p>
-        <div id="lick-aggregate-summary" class="lick-aggregate-summary" hidden></div>
-        <div id="natural-lick-feedback" class="lick-channels">
-          <div class="lick-channel"><strong>LEFT</strong><span id="lick-left-status">No telemetry</span><span>Contact: <b id="lick-left-contact">—</b></span><span>Recent onset: <b id="lick-left-onset">—</b></span><span>Licks last 2 s: <b id="lick-left-recent">—</b></span><span>Total: <b id="lick-left-total">—</b></span></div>
-          <div class="lick-channel"><strong>RIGHT</strong><span id="lick-right-status">No telemetry</span><span>Contact: <b id="lick-right-contact">—</b></span><span>Recent onset: <b id="lick-right-onset">—</b></span><span>Licks last 2 s: <b id="lick-right-recent">—</b></span><span>Total: <b id="lick-right-total">—</b></span></div>
+        <div id="details-column" class="details-column">
+          <article id="partial-reversal-details" class="card" hidden>
+            <h3>ANTICIPATORY LICKS BY IMAGE FAMILIARITY</h3>
+            <table class="breakdown">
+              <thead><tr><th>Exposure</th><th>R+</th><th>R−</th></tr></thead>
+              <tbody>
+                <tr><th>High</th><td id="high-r-plus-rate">—</td><td id="high-r-minus-rate">—</td></tr>
+                <tr><th>Medium</th><td id="medium-r-plus-rate">—</td><td id="medium-r-minus-rate">—</td></tr>
+                <tr><th>Low</th><td class="empty">not used</td><td id="low-r-minus-rate">—</td></tr>
+              </tbody>
+            </table>
+            <div class="metric-row"><span>R+ trials with water left out</span><strong id="r-plus-omission-rate">—</strong></div>
+            <div class="metric-row"><span>Rewards contacted</span><strong id="new-reward-contact-rate">—</strong></div>
+            <div class="metric-row"><span>Water likely consumed</span><strong id="new-water-likely-consumed">—</strong></div>
+            <div class="metric-row"><span>Water per reward</span><strong id="new-reward-volume">—</strong></div>
+            <p class="behavior-help">Share of finished trials with a lick in the second before the reward. Reversal readiness is judged after 500 trials; it is advice and never changes the task.</p>
+          </article>
+          <article id="legacy-details" class="card" hidden>
+            <h3>MORE REWARD NUMBERS</h3>
+            <div class="metric-row"><span>Low-probability cue, anticipatory licks</span><strong id="low-prob-cue-anticipatory-rate">—</strong></div>
+            <div class="metric-row"><span>Water likely consumed</span><strong id="water-likely-consumed">—</strong></div>
+            <div class="metric-row"><span>Water per reward</span><strong id="reward-volume">—</strong></div>
+            <p class="behavior-help">Contacted means a lick before suction. Anticipatory licks are counted in the second before the reward; trials with the reward left out still count. Likely consumed is an estimate from contacts, not a measured intake.</p>
+          </article>
+          <article id="lick-card" class="card lick-card" hidden>
+            <h3>LICK SENSORS</h3>
+            <div id="lick-aggregate-summary" class="lick-aggregate-summary" hidden></div>
+            <div id="natural-lick-feedback" class="lick-channels">
+              <div class="lick-channel"><strong>LEFT</strong><span id="lick-left-status">No telemetry</span><span>Contact: <b id="lick-left-contact">—</b></span><span>Recent onset: <b id="lick-left-onset">—</b></span><span>Licks last 2 s: <b id="lick-left-recent">—</b></span><span>Total: <b id="lick-left-total">—</b></span></div>
+              <div class="lick-channel"><strong>RIGHT</strong><span id="lick-right-status">No telemetry</span><span>Contact: <b id="lick-right-contact">—</b></span><span>Recent onset: <b id="lick-right-onset">—</b></span><span>Licks last 2 s: <b id="lick-right-recent">—</b></span><span>Total: <b id="lick-right-total">—</b></span></div>
+            </div>
+          </article>
         </div>
-      </article>
-    </section>
+      </section>
 
-    <section class="status-strip" aria-label="Hardware and integrity summary">
-      <article class="card strip-card"><p class="eyebrow">HARDWARE</p><div id="hardware-strip" class="strip-items"></div></article>
-      <article class="card strip-card"><p class="eyebrow">INTEGRITY</p><div id="integrity-strip" class="strip-items"></div></article>
+      <section class="card status-strip" aria-label="Hardware and integrity summary">
+        <h3>RIG HEALTH</h3>
+        <span id="rig-health-empty" class="empty">This session does not report its hardware here. Check the rig itself.</span>
+        <div id="hardware-strip" class="strip-items"></div>
+        <div id="integrity-strip" class="strip-items"></div>
+      </section>
+    </div>
+
+    <section id="earlier-sessions-card" class="card earlier-sessions" aria-label="Earlier sessions" hidden>
+      <h3>EARLIER SESSIONS</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Started</th><th>Mouse</th><th>Protocol</th><th>Started by</th><th>Result</th><th></th></tr></thead>
+          <tbody id="earlier-sessions"></tbody>
+        </table>
+      </div>
     </section>
 
     <section class="diagnostics" aria-label="Diagnostics">
@@ -243,29 +232,13 @@
       </details>
       <details id="hardware-diagnostics" class="diagnostic-section">
         <summary>Detailed hardware and integrity</summary>
-        <p class="eyebrow">HARDWARE</p><div id="hardware-status" class="status-grid"></div>
+        <h3>HARDWARE</h3><div id="hardware-status" class="status-grid"></div>
         <pre id="hardware-raw" class="raw-status">No hardware status received</pre>
-        <p class="eyebrow diagnostic-subheading">INTEGRITY</p><div id="integrity-status" class="status-grid"></div>
+        <h3 class="diagnostic-subheading">INTEGRITY</h3><div id="integrity-status" class="status-grid"></div>
         <pre id="integrity-raw" class="raw-status">No integrity status received</pre>
       </details>
-      <details id="history-diagnostics" class="diagnostic-section">
-        <summary>Trial history and lick timeline</summary>
-        <div class="section-heading"><p class="eyebrow" id="history-title">RECENT TRIALS</p><span>Newest first · up to 20 shown</span></div>
-        <div class="table-wrap">
-          <table>
-            <thead id="reward-conditioning-history-head"><tr><th>Trial</th><th>Role</th><th>Reward</th><th>Omission</th><th>Anticipatory lick</th></tr></thead>
-            <thead id="partial-reversal-history-head" hidden><tr><th>Trial</th><th>Role</th><th>Current contingency</th><th>Reward</th><th>Anticipatory lick</th></tr></thead>
-            <thead id="spout-history-head" hidden><tr><th>Reward</th><th>Contacted</th><th>First lick</th><th>Licks 0–0.5 s</th><th>Licks 0–2.5 s</th></tr></thead>
-            <tbody id="history"><tr><td colspan="5" class="empty">No trial history</td></tr></tbody>
-          </table>
-        </div>
-        <div class="lick-timeline-section">
-          <div class="lick-timeline-label">LICK TIMELINE · LAST COMPLETED TRIAL</div>
-          <svg id="lick-timeline" viewBox="0 0 600 195" role="img" aria-label="Last-trial lick timeline"></svg>
-        </div>
-      </details>
     </section>
-    <footer>Telemetry is observational and may be lost. The experiment engine remains the sole owner of hardware, timing, and scientific event logging.</footer>
+    <footer>These live values are for watching only and may miss updates. The experiment's own files are the record.</footer>
   </main>
   <script src="{{ url_for('static', filename='dashboard.js') }}"></script>
 </body>

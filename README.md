@@ -3,6 +3,24 @@
 Operator GUI and persistent supervisor for a Raspberry Pi behavioral and
 visual-stimulation rig.
 
+![The page during a simulated reward conditioning session: session bar with progress and the Start, Stop and Abort buttons, four key numbers, the last picture, recent trials, and licks by image type](docs/images/dashboard.png)
+
+*A simulated session with made-up names. The picture on the page is from
+[Stringer et al.](https://doi.org/10.25378/janelia.6845348),
+[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).*
+
+From top to bottom, the page shows:
+
+1. whether the monitor gets data, and who is signed in in this browser;
+2. the session: its state, mouse, who started it, progress and time left, with
+   Start, Stop and Abort always in the same place;
+3. the setup of a new session, which folds away while one runs;
+4. the key numbers of the protocol, then the last picture and the recent trials;
+5. rig health, and, while the rig is free, the earlier sessions.
+
+Only what the running protocol reports is shown. A key number that is not known
+shows a dash.
+
 ## Use it with rpi_vstim_suite
 
 This repository is made to be used together with
@@ -282,8 +300,8 @@ The spout-training telemetry view can be exercised with:
 python3 tools/send_spout_demo_telemetry.py
 ```
 
-The current dashboard retains its legacy reward-conditioning and spout-training
-detail panels. Cumulative counters come from telemetry. VStim's spout training and
+The page still shows the older reward-conditioning numbers when a session sends
+them. Cumulative counters come from telemetry. VStim's spout training and
 reward conditioning report single drops and trials without totals, so
 `monitor/suite_telemetry.py` adds those up, and shows a dash as soon as one is
 missing. Started in a terminal, these sessions report only every 8–12 seconds, so

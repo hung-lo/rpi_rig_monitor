@@ -57,9 +57,9 @@ no GPIO import or output path.
 
 The current Natural Images runner does not connect remote actions to its
 reward arbiter and advertises no bait capability. All three Natural Images
-presets keep reward outputs disabled; the monitor therefore shows an explanatory
-unavailable message and no active bait button. Fake task bait is simulated and
-does not deliver water. An HTTP/supervisor acknowledgement is shown as engine
+presets keep reward outputs disabled; the monitor therefore shows no bait
+button. Where bait is offered, the button stays in place, greyed out, while a drop
+is given. Fake task bait is simulated and does not deliver water. An HTTP/supervisor acknowledgement is shown as engine
 acceptance only. If the engine cannot report delivery completion, the UI says
 that completion is unknown and does not claim water was delivered.
 

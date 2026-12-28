@@ -103,11 +103,11 @@ class WebTests(unittest.TestCase):
             self.assertIn(f'id="{element_id}"'.encode(), dashboard.data)
         for element_id in ("spout-reward-progress", "spout-retrieval-rate", "spout-recent20",
                            "spout-criterion", "spout-training-water", "spout-bait-water",
-                           "spout-total-water", "spout-total-licks", "spout-bait-drops",
+                           "spout-total-water", "spout-bait-drops",
                            "spout-bait-contact", "spout-recent-licks", "spout-last-lick",
-                           "spout-lick-status", "last-panel-title", "history-title"):
+                           "spout-lick-status", "history-title"):
             self.assertIn(f'id="{element_id}"'.encode(), dashboard.data)
-        for element_id in ("contingency-phase", "phase-contingency", "partial-reversal-behavior-view",
+        for element_id in ("phase-contingency", "partial-reversal-behavior-view",
                            "new-reward-contact-rate", "r-plus-anticipatory-rate", "r-minus-anticipatory-rate", "r-discrimination",
                            "r-plus-omission-rate", "reversal-readiness", "high-r-plus-rate", "high-r-minus-rate",
                            "medium-r-plus-rate", "medium-r-minus-rate", "low-r-minus-rate",
@@ -120,14 +120,14 @@ class WebTests(unittest.TestCase):
                            "bait-left-button", "bait-right-button", "control-token", "operator-subject",
                            "hardware-strip", "integrity-strip", "protocol-raw", "lick-aggregate-summary"):
             self.assertIn(f'id="{element_id}"'.encode(), dashboard.data)
-        for section in (b'class="grid live-grid"', b'class="status-strip"',
+        for section in (b'class="grid live-grid"', b'class="card status-strip"',
                         b'id="protocol-diagnostics"', b'id="events-diagnostics"',
-                        b'id="hardware-diagnostics"', b'id="history-diagnostics"'):
+                        b'id="hardware-diagnostics"', b'id="history-card"'):
             self.assertIn(section, dashboard.data)
         page = dashboard.data.decode("utf-8")
         self.assertLess(page.index('id="abort-button"'), page.index('class="grid live-grid"'))
-        self.assertLess(page.index('class="grid live-grid"'), page.index('class="status-strip"'))
-        self.assertLess(page.index('class="status-strip"'), page.index('id="protocol-diagnostics"'))
+        self.assertLess(page.index('class="grid live-grid"'), page.index('class="card status-strip"'))
+        self.assertLess(page.index('class="card status-strip"'), page.index('id="protocol-diagnostics"'))
 
         javascript = Path(__file__).resolve().parents[1].joinpath("static", "dashboard.js").read_text()
         css = Path(__file__).resolve().parents[1].joinpath("static", "dashboard.css").read_text()
@@ -135,14 +135,13 @@ class WebTests(unittest.TestCase):
         self.assertIn('empty.hidden = false', javascript)
         self.assertIn('message.hidden = false', javascript)
         self.assertIn('empty.hidden = true', javascript)
-        self.assertIn("var hasSession =", javascript)
         self.assertIn('activeProtocol === "spout_training"', javascript)
         self.assertIn('data.protocol_version === "exposure_reward_partial_reversal_v1"', javascript)
         self.assertIn("renderPartialReversalBehavior", javascript)
         self.assertIn("task_r_plus_cue_anticipatory_lick_trials_session", javascript)
         self.assertIn("task_r_minus_cue_anticipatory_lick_trials_session", javascript)
         self.assertIn("reversal-readiness", javascript)
-        self.assertIn('var isBaitPhase = data.phase === "MANUAL_BAIT" || data.phase === "MANUAL_START_DELAY";', javascript)
+        self.assertIn('var isBaitPhase = data.phase === "BAIT" || data.phase === "MANUAL_BAIT" || data.phase === "MANUAL_START_DELAY";', javascript)
         self.assertIn('var isBaitView = isSpout && (isBaitPhase || (!data.phase && data.manual_bait_active === true));', javascript)
         self.assertNotIn('data.manual_bait_active === true);', javascript)
         self.assertIn('setHidden("spout-behavior-scheduled", isBaitView)', javascript)
@@ -152,7 +151,7 @@ class WebTests(unittest.TestCase):
         self.assertIn("pollInFlight", javascript)
         self.assertIn("Array.isArray(values.cameras)", javascript)
         self.assertIn('if (!camera || typeof camera !== "object") return;', javascript)
-        self.assertIn('setHidden("outcome-summary", isNatural)', javascript)
+        self.assertIn('setHidden("outcome-summary", !showOutcome)', javascript)
         self.assertIn('data.lick_aggregate_available === true', javascript)
         self.assertIn('function renderHardwareStatus(parent, values, compact)', javascript)
         self.assertIn('"Session ended"', javascript)
@@ -348,8 +347,7 @@ class WebTests(unittest.TestCase):
     def test_dashboard_contains_natural_image_and_independent_lick_fields(self):
         client = create_app(MonitorState(), HealthyReceiver()).test_client()
         dashboard = client.get("/")
-        for element_id in ("natural-stimulus-details", "stimulus-filename", "stimulus-sequence",
-                           "stimulus-freshness", "natural-lick-feedback", "lick-left-status",
+        for element_id in ("stimulus-role", "natural-lick-feedback", "lick-left-status",
                            "lick-left-contact", "lick-left-onset", "lick-left-recent",
                            "lick-left-total", "lick-right-status", "lick-right-contact",
                            "lick-right-onset", "lick-right-recent", "lick-right-total"):

@@ -173,6 +173,11 @@ async function createDashboard(initialState, choices = protocols, profileRespons
   };
 }
 
+function runtimeInput(app, name) {
+  return app.element("runtime-fields").children.map((field) =>
+    field.children.find((child) => child.id === "runtime-" + name)).find(Boolean);
+}
+
 function parameterInput(app, name) {
   const wrapper = app.element("parameter-fields").children.find((item) =>
     item.children.some((child) => child.id === "parameter-" + name));
@@ -199,7 +204,8 @@ test("Natural Images shows the selected preview, sequence and independent lick c
       state: "RUNNING", process_running: true, control_connected: true },
   }));
   assert.equal(app.element("preview-image").src, "/api/stimulus-image/session-natural-7/natimg_center_0007.png");
-  assert.equal(app.element("stimulus-filename").textContent, "natimg_center_0007.png");
+  assert.equal(app.element("image").textContent, "natimg_center_0007");
+  assert.equal(app.element("lick-card").hidden, false);
   assert.equal(app.element("trial").textContent, "3 / 5");
   assert.equal(app.element("lick-left-contact").textContent, "Active");
   assert.equal(app.element("lick-left-recent").textContent, "2");
@@ -268,12 +274,12 @@ test("Spout training prioritizes reward progress and only reports present aggreg
   assert.equal(app.element("spout-session-view").hidden, false);
   assert.equal(app.element("spout-reward-progress").textContent, "3 / 10");
   assert.equal(app.element("spout-next-reward").textContent, "2.5 s");
-  assert.equal(app.element("spout-total-licks").textContent, "6");
+  assert.match(app.element("lick-aggregate-summary").textContent, /session total: 6/);
   assert.equal(app.element("spout-lick-status").textContent, "LICKING");
 
   app.setState(baseState({ protocol: "spout_training", phase: "TRAINING", telemetry_freshness: "FRESH" }));
   await app.poll();
-  assert.equal(app.element("spout-total-licks").textContent, "—");
+  assert.equal(app.element("lick-card").hidden, true);
   assert.equal(app.element("lick-left-recent").textContent, "—");
 });
 
@@ -290,7 +296,7 @@ test("Unknown and missing telemetry never appear live or fabricate lick counts",
 test("Fake task retains its generic trial view without inventing reward metrics", async () => {
   const app = await createDashboard(baseState({ protocol: "fake", session_id: "fake-1", phase: "RUNNING",
     trial: 2, total_trials: 8, telemetry_freshness: "FRESH", connected: true }));
-  assert.equal(app.element("session-title").textContent, "TASK / TRIAL");
+  for (const id of ["stimulus-card", "history-card", "details-column", "live-grid"]) assert.equal(app.element(id).hidden, true, id);
   assert.equal(app.element("phase").textContent, "RUNNING");
   assert.equal(app.element("trial").textContent, "2 / 8");
   assert.equal(app.element("legacy-behavior-view").hidden, true);
@@ -356,7 +362,7 @@ test("Runtime subject validation works with modern Unicode-set patterns", async 
       type: "subject_id" }],
   } : protocol);
   const app = await createDashboard(baseState(), choices);
-  const subject = app.element("runtime-fields").children.find((child) => child.id === "runtime-subject_id");
+  const subject = runtimeInput(app, "subject_id");
   subject.value = "Fucci-Tri_7";
   assert.doesNotThrow(() => new RegExp("^(?:" + subject.pattern + ")$", "v"));
   assert.equal(subject.checkValidity(), true);
@@ -406,13 +412,14 @@ test("Manual bait stays hidden unless the engine advertises it and never reports
       state: "READY", process_running: true, control_connected: true,
       capabilities: { start: true, stop: false, abort: true, bait_left: false } } }));
   assert.equal(unsupported.element("bait-left-button").hidden, true);
-  assert.match(unsupported.element("manual-bait-explanation").textContent, /not supported/);
+  assert.equal(unsupported.element("manual-bait-area").hidden, true);
 
   const supported = await createDashboard(baseState({ protocol: "external_reward", session_id: sessionId,
     supervisor: { ...baseState().supervisor, session_id: sessionId, protocol_id: "external_reward",
       state: "READY", process_running: true, control_connected: true,
       capabilities: { start: true, abort: true, bait_left: true } } }));
   await supported.signIn();
+  assert.equal(supported.element("manual-bait-area").hidden, false);
   assert.equal(supported.element("bait-left-button").hidden, false);
   assert.equal(supported.element("bait-left-button").disabled, false);
   supported.element("bait-left-button").dispatch("click");
@@ -420,6 +427,17 @@ test("Manual bait stays hidden unless the engine advertises it and never reports
   const request = supported.requests.find((item) => item.url === "/api/control");
   assert.deepEqual(JSON.parse(request.options.body), { command: "bait_left", request_id: "test-request" });
   assert.match(supported.element("control-message").textContent, /completion is not reported/);
+  // While the drop is given, the button waits in place; it goes away with the session.
+  const during = (state) => baseState({ protocol: "external_reward", session_id: sessionId,
+    supervisor: { ...baseState().supervisor, session_id: sessionId, state, process_running: true,
+      control_connected: true, capabilities: { abort: true, bait_left: false } } });
+  supported.setState(during("RUNNING"));
+  await supported.poll();
+  assert.equal(supported.element("bait-left-button").hidden, false);
+  assert.equal(supported.element("bait-left-button").disabled, true);
+  supported.setState(during("COMPLETE"));
+  await supported.poll();
+  assert.equal(supported.element("manual-bait-area").hidden, true);
 });
 
 test("Long session and protocol strings remain text, and diagnostic details stay open while polling", async () => {
@@ -473,7 +491,7 @@ test("Protocol menus open before a mouse ID is entered, and the page says what P
   assert.equal(app.element("preset-select").disabled, false);
   assert.equal(app.element("prepare-button").disabled, true);
   assert.equal(app.element("prepare-hint").textContent, "Enter Subject / Mouse ID to prepare a session.");
-  const subject = app.element("runtime-fields").children.find((child) => child.id === "runtime-subject_id");
+  const subject = runtimeInput(app, "subject_id");
   subject.value = "../mouse";
   subject.dispatch("input");
   assert.match(app.element("prepare-hint").textContent, /can only contain/);
@@ -585,4 +603,112 @@ test("The suite's own protocol names open the matching panels", async () => {
   assert.equal(app.element("stimulus-title").textContent, "STIMULUS OF THE LAST FINISHED TRIAL");
   assert.equal(app.element("r-plus-anticipatory-rate").textContent, "—");
   assert.equal(app.element("telemetry-age").textContent, "6 s ago");
+});
+
+test("Setup folds away while a session runs, and stays as people leave it in between", async () => {
+  const running = baseState({ supervisor: { ...baseState().supervisor, session_id: "fold-1", state: "RUNNING",
+    process_running: true } });
+  const app = await createDashboard(baseState());
+  assert.equal(app.element("launch-options").open, true);
+  app.setState(running);
+  await app.poll();
+  assert.equal(app.element("launch-options").open, false);
+  assert.equal(app.element("setup-title").textContent, "Settings for the next session");
+  app.element("launch-options").open = true;
+  await app.poll();
+  assert.equal(app.element("launch-options").open, true);
+  app.element("launch-options").open = false;
+  app.setState({ ...running, supervisor: { ...running.supervisor, state: "COMPLETE", process_running: false } });
+  await app.poll();
+  assert.equal(app.element("launch-options").open, true);
+});
+
+test("A new session never shows the numbers of the mouse before it", async () => {
+  const before = baseState({ protocol: "spout-training", session_id: "mouse-a", phase: "TRAINING",
+    training_reward_index: 30, maximum_training_rewards: 60, connected: true, telemetry_freshness: "FRESH",
+    rig: { session: { id: "mouse-a", state: "RUNNING" }, hardware: {}, integrity: {}, protocol: { mouse: "a" } },
+    supervisor: { ...baseState().supervisor, session_id: "mouse-a", state: "RUNNING", subject_id: "a" } });
+  const app = await createDashboard(before);
+  assert.equal(app.element("session-data").hidden, false);
+  // The first session ended without a last packet, so the telemetry still calls it running.
+  for (const state of ["PREPARING", "ERROR"]) {
+    app.setState({ ...before, supervisor: { ...before.supervisor, session_id: "mouse-b", state, subject_id: "b",
+      session_history: [{ session_id: "mouse-a" }] } });
+    await app.poll();
+    assert.equal(app.element("operator-state").textContent, state);
+    assert.equal(app.element("operator-subject").textContent, "b");
+    assert.equal(app.element("session-data").hidden, true);
+    assert.equal(app.element("session-progress").hidden, true);
+    assert.equal(app.element("no-session-data").hidden, state === "ERROR");
+    assert.equal(app.element("protocol-raw").textContent, "No protocol state received");
+  }
+});
+
+test("A session started elsewhere stays on the page after it ends, unless a launch failed since", async () => {
+  const outside = (state) => baseState({ protocol: "natural-images", session_id: "by-hand", connected: true,
+    rig: { session: { id: "by-hand", protocol: "natural-images", state: "COMPLETE" }, hardware: {}, integrity: {}, protocol: {} },
+    supervisor: { ...baseState().supervisor, session_id: "from-page", state, launch_error: state === "ERROR" ? "no camera" : null } });
+  const app = await createDashboard(outside("COMPLETE"));
+  assert.equal(app.element("operator-session-id").textContent, "by-hand");
+  assert.equal(app.element("session-data").hidden, false);
+  app.setState(outside("ERROR"));
+  await app.poll();
+  assert.equal(app.element("operator-session-id").textContent, "from-page");
+  assert.equal(app.element("session-data").hidden, true);
+  assert.equal(app.element("control-help").className, "control-help");
+  await app.signIn();
+  assert.equal(app.element("control-help").textContent, "no camera");
+  assert.equal(app.element("control-help").className, "control-help problem");
+});
+
+test("Progress follows the trial count, or else the experiment's own time estimate", async () => {
+  const session = (extra, times) => baseState({ session_id: "p-1", connected: true, telemetry_freshness: "FRESH", ...extra,
+    supervisor: { ...baseState().supervisor, session_id: "p-1", state: "RUNNING", ...times } });
+  const app = await createDashboard(session({ protocol: "reward-conditioning", trial: 50, total_trials: 200 }, { elapsed_s: 90, eta_s: 10 }));
+  assert.equal(app.element("progress-bar").value, 0.25);
+  app.setState(session({ protocol: "natural-images", stimulus_state: { phase: "TASK", sequence_index: 2 } }, { elapsed_s: 30, eta_s: 10 }));
+  await app.poll();
+  assert.equal(app.element("trial").textContent, "2");
+  assert.equal(app.element("progress-bar").value, 0.75);
+  app.setState(session({ protocol: "natural-images" }, { elapsed_s: 30, eta_s: null }));
+  await app.poll();
+  assert.equal(app.element("progress-bar").hidden, true);
+  assert.equal(app.element("trial-fact").hidden, true);
+});
+
+test("Rig health lists what is reported and marks problems", async () => {
+  const app = await createDashboard(baseState({ session_id: "h-1", protocol: "natural-images", connected: true }));
+  assert.equal(app.element("rig-health-empty").hidden, false);
+  app.setState(baseState({ session_id: "h-1", protocol: "natural-images", connected: true, rig: { session: {}, protocol: {},
+    hardware: { display: "ready", camera_1: null, storage: "session_open", gpio: "error: line busy" },
+    integrity: { event_drops: 0, writer_errors: null, camera_errors: 3 } } }));
+  await app.poll();
+  const read = (id) => app.element(id).children.map((item) => [...item.children.map((child) => child.textContent), item.className]);
+  assert.equal(app.element("rig-health-empty").hidden, true);
+  assert.deepEqual(read("hardware-strip"), [["Display", "ready", ""], ["Storage", "session open", ""], ["GPIO", "error: line busy", "problem"]]);
+  assert.deepEqual(read("integrity-strip"), [["Event drops", "0", ""], ["Camera errors", "3", "problem"]]);
+});
+
+test("Earlier sessions show who ran what while the rig is free", async () => {
+  const item = { session_id: "old-1", subject_id: "mouse_3", protocol_display_name: "Spout Training", preset_display_name: "Simulation",
+    operator: "Dana", state: "ERROR", launch_error: "camera 2 is not connected", started_at_utc: null };
+  const idle = baseState({ supervisor: { ...baseState().supervisor, session_history: [item] } });
+  const app = await createDashboard(idle);
+  assert.equal(app.element("earlier-sessions-card").hidden, false);
+  assert.deepEqual(app.element("earlier-sessions").children[0].children.map((cell) => cell.textContent),
+    ["—", "mouse_3", "Spout Training · Simulation", "Dana", "Failed", "camera 2 is not connected"]);
+  app.setState({ ...idle, supervisor: { ...idle.supervisor, session_id: "new-1", state: "RUNNING" } });
+  await app.poll();
+  assert.equal(app.element("earlier-sessions-card").hidden, true);
+});
+
+test("Trials show one table heading, and image roles in short", async () => {
+  const app = await createDashboard(baseState({ protocol: "reward-conditioning", session_id: "t-1",
+    protocol_version: "exposure_reward_partial_reversal_v1", connected: true, telemetry_freshness: "FRESH",
+    recent_trials: [{ trial: 2, stimulus_role: "low_U_to_U_06", reward_eligible: false, reward_scheduled: false, anticipatory_lick: false },
+      { trial: 1, stimulus_role: "medium_R_to_U", reward_eligible: true, reward_scheduled: true, reward_delivered: true, anticipatory_lick: true }] }));
+  assert.deepEqual(["reward-conditioning-history-head", "partial-reversal-history-head", "spout-history-head"].map((id) => app.element(id).hidden),
+    [true, false, true]);
+  assert.deepEqual(app.element("history").children.map((row) => row.children.map((cell) => cell.textContent)),
+    [["2", "low U→U #6", "R−", "None", "No"], ["1", "medium R→U", "R+", "Given", "Yes"]]);
 });
