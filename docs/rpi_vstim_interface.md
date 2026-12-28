@@ -1,4 +1,6 @@
-# `rpi_vstim_suite` monitor interface proposal
+# Interface between the monitor and `rpi_vstim_suite`
+
+The engine side is in [`rpi_vstim_suite`](https://github.com/hung-lo/rpi_vstim_suite).
 
 This contract keeps the experiment engine independent of the monitor. The engine
 owns KMS, GPIO, cameras, audio, reward delivery, stimulus timing, and scientific
@@ -298,8 +300,8 @@ sidecar path. The integration asserts `--simulate` is present. PREPARE/READY, ST
 reconnect, STOP/COMPLETE, and READY -> ABORT have been exercised software-only
 against VStim commit `9931500ab4d603ea412e119b065372ba3c887d3d`. The preset uses
 the engine's durable state file to recover STOP, ABORT, natural completion, and
-preparation ERROR after the socket closes. No physical Natural Images preset
-is registered.
+preparation ERROR after the socket closes. That test registers no
+physical Natural Images preset.
 
 In that engine version, READY runs configuration, asset, and plan preflight but
 does not create a session, frame clock, KMS acquisition, cameras, GPIO, or audio.

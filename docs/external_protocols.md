@@ -1,8 +1,8 @@
 # Registering an external protocol
 
 The monitor does not import experiment packages. A protocol can run from
-`rpi_vstim_suite`, a separately installed Python package, or another
-repository. The registry starts the approved executable as a separate process;
+[`rpi_vstim_suite`](https://github.com/hung-lo/rpi_vstim_suite), a separately
+installed Python package, or another repository. The registry starts the approved executable as a separate process;
 the process implements the configured local control adapter.
 
 ## Deployment registry
@@ -126,8 +126,9 @@ from these components:
 
 Paths and executable are configured in the trusted registry file, not in
 application source or browser input. The simulation profile uses
-`FakeDisplayBackend` and a simulated hardware backend. The registry entry must
-include `--simulate`; no physical Natural Images preset is provided. The local
+`FakeDisplayBackend` and a simulated hardware backend, and its preset must
+include `--simulate`. The example registry also has two Pi 5 presets that use the
+real display and cameras, with reward disabled. The local
 integration test targets VStim
 `9931500ab4d603ea412e119b065372ba3c887d3d` with Python 3.13. This does not
 validate Pi deployment or physical KMS, cameras, GPIO, audio, or reward output.

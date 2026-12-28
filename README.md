@@ -1,18 +1,37 @@
 # rpi_rig_monitor
 
 Operator GUI and persistent supervisor for a Raspberry Pi behavioral and
-visual-stimulation rig. `rpi_vstim_suite` remains the sole owner of KMS, GPIO,
-cameras, audio, reward timing, stimulus timing, and scientific event logging.
-The monitor's UDP telemetry is observational and may be lost; closing a browser
-or restarting Flask does not stop a supervised experiment.
+visual-stimulation rig.
 
-The built-in registry exposes a hardware-free fake task. An administrator may
-register separately installed tasks through trusted server-side definitions.
-Natural Images has been validated with VStim's hardware-free operator simulation;
-it is enabled only by a deployment registry entry and never launches physical
-Natural Images through this monitor. Go/NoGo is not registered. See
-[external protocol setup](docs/external_protocols.md) and
-[the engine interface proposal](docs/rpi_vstim_interface.md).
+## Use it with rpi_vstim_suite
+
+This repository is made to be used together with
+**[rpi_vstim_suite](https://github.com/hung-lo/rpi_vstim_suite)** ("VStim" below):
+
+- `rpi_vstim_suite` runs the experiments on the Pi. It alone controls the display,
+  cameras, audio, GPIO, water, and timing, and it records the scientific data.
+- `rpi_rig_monitor` (this repository) is the web page for it. From another computer
+  on the lab network, people use it to start, stop, and watch those experiments,
+  without a terminal on the Pi.
+
+Install both on the rig's Pi, as described under
+[Install on the rig's Pi](#install-on-the-rigs-pi). Changes to the control commands
+or the telemetry affect both repositories, so test them together
+([integration test](#natural-images-software-only-integration)).
+
+| VStim protocol | Start it from the page | Entry for the protocol list |
+|---|---|---|
+| Natural images | Yes; see [what is left to validate on the Pi](docs/pi5_operator_remaining_validation.md) | `deploy/natural_images_registry.example.json` here |
+| Spout training, reward conditioning | Yes, so far only tested in simulation | `config/monitor` in `rpi_vstim_suite` |
+| Drifting gratings, retinotopy | Not yet | |
+
+The page's live values are for watching only and may miss updates. Closing the
+browser or restarting the web page does not stop a running experiment.
+
+Without any setup, the protocol list only has a fake task that needs no hardware.
+Everything else is added by an administrator in a file on the Pi, and can also come
+from another repository. See [external protocol setup](docs/external_protocols.md) and
+[the engine interface](docs/rpi_vstim_interface.md).
 
 ## Requirements and installation
 
@@ -136,7 +155,8 @@ rollback steps.
 ### Install on the rig's Pi
 
 Two services start at boot: the supervisor, which runs experiments, and the web
-page. They expect this repo in `/home/pi/rpi_rig_monitor` and VStim in
+page. They expect this repo in `/home/pi/rpi_rig_monitor` and
+[`rpi_vstim_suite`](https://github.com/hung-lo/rpi_vstim_suite) in
 `/home/pi/rpi_vstim_suite`, each with its own `.venv`, and the user `pi`. For
 another layout, edit the paths in both unit files first.
 
@@ -152,6 +172,11 @@ sudo install -m 0644 deploy/rpi-rig-supervisor.service deploy/rpi-rig-web.servic
 sudo systemctl daemon-reload
 sudo systemctl enable --now rpi-rig-supervisor.service rpi-rig-web.service
 ```
+
+The example list has natural images. For spout training and reward conditioning, add
+the two entries from `config/monitor` in `rpi_vstim_suite` to its `protocols`. The
+section "From the monitor" in that repository's `docs/behavior_sessions.md` says what
+to change in them for your rig before using real water.
 
 `cp -n` keeps a protocol list that is already there. On a rig where these files
 exist, compare them before replacing anything, and only restart the services
