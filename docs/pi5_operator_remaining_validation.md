@@ -146,14 +146,9 @@ were performed.
 
 ## Manual deployment
 
-These commands are for a later approved maintenance window. The changes are
-committed locally but not pushed or deployed. First publish both reviewed
-branches from the parent checkout:
-
-```bash
-git -C /home/hunglo/Codex_folder/rpi_vstim_suite push origin codex/operator-control-api
-git -C /home/hunglo/Codex_folder/rpi_rig_monitor push origin codex/vstim-natural-images-integration
-```
+These commands are for a later approved maintenance window. Both repositories
+are deployed from `main`; the `codex/` branches named here before are merged and
+deleted.
 
 On the Pi, confirm no session is active and preserve any local changes before
 updating either checkout:
@@ -162,14 +157,15 @@ updating either checkout:
 cd /home/pi/rpi_vstim_suite
 git status --short
 git fetch origin
-git switch codex/operator-control-api
-git pull --ff-only origin codex/operator-control-api
+git switch main
+git pull --ff-only origin main
 
 cd /home/pi/rpi_rig_monitor
 git status --short
 git fetch origin
-git switch codex/vstim-natural-images-integration
-git pull --ff-only origin codex/vstim-natural-images-integration
+git switch main
+git pull --ff-only origin main
+.venv/bin/python -m pip install -r requirements.txt
 ```
 
 Validate the corpus on the Pi with the deployed Python environment, then append
